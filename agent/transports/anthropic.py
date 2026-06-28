@@ -1,6 +1,7 @@
 """Anthropic Messages API transport: conversion via agent/anthropic_adapter.py, normalization here."""
 
-from typing import Any, Dict, List, Optional
+import re
+from typing import Any, Dict, List, Optional, Tuple
 
 from agent.transports.base import ProviderTransport
 from agent.transports.types import NormalizedResponse, ToolCall
@@ -28,6 +29,95 @@ _BUILD_KWARG_DEFAULTS = {
     "max_tokens": 16384, "reasoning_config": None, "tool_choice": None, "is_oauth": False, "preserve_dots": False,
     "context_length": None, "base_url": None, "fast_mode": False, "drop_context_1m_beta": False,
 }
+
+# ── Text-embedded tool-call salvage (issue: opus-4-8 antml: prefix drop) ──
+# Anthropic OAuth turns tool calls into structured ``tool_use`` blocks ONLY
+# when the model emits the namespaced ``antml:invoke`` markup correctly.
+# Some Claude builds (observed: opus-4-8) intermittently drop either the
+# ``antml:`` namespace prefix (emitting bare ``<invoke name="...">``) or the
+# opening angle bracket on the outer invoke tag (emitting
+# ``antml:invoke name="...">`` while keeping the closing ``</invoke>``).
+# The API can't recognise it, so it comes back as a plain ``text`` block with
+# ``stop_reason="end_turn"`` and NO ``tool_use`` — the agent loop then treats
+# the turn as a final answer and halts WITHOUT running the tool.
+#
+# These regexes recover a *complete* invoke block (closing tag required) from
+# assistant text so the transport can re-promote it to a real tool call.
+# Both the namespaced (``antml:invoke``) and bare (``invoke``) spellings are
+# matched, and the opening-tag angle bracket is optional only when the
+# namespace is still present. The opening tag's CLOSING ``>`` is also optional
+# (``>?``): opus-4-8 in long sessions sometimes drops BOTH angle brackets of
+# the outer invoke tag (emitting ``antml:invoke name="..."`` directly followed
+# by the first ``<parameter>`` on the next line) while keeping the closing
+# ``</invoke>``. A required ``>`` would miss that variant and leak the raw
+# markup into chat. Plain prose like ``invoke name="..."`` is still not
+# salvaged because a closing ``</invoke>`` is always required.
+_SALVAGE_INVOKE_RE = re.compile(
+    r"(?:<(?:antml:)?|antml:)invoke\s+name\s*=\s*\"([^\"]+)\"\s*>?(.*?)</(?:antml:)?invoke\s*>",
+    re.DOTALL | re.IGNORECASE,
+)
+_SALVAGE_PARAM_RE = re.compile(
+    r"<(?:antml:)?parameter\s+name\s*=\s*\"([^\"]+)\"\s*>(.*?)</(?:antml:)?parameter\s*>",
+    re.DOTALL | re.IGNORECASE,
+)
+
+
+def _coerce_salvaged_value(raw: str) -> Any:
+    """Best-effort type recovery for a text-extracted parameter value.
+
+    Structured ``tool_use`` blocks carry already-typed JSON (ints, bools,
+    lists). Text-embedded parameters are always strings, so we try
+    ``json.loads`` to mirror what the structured call would have contained
+    (``"61"`` -> ``61``, ``"true"`` -> ``True``, ``'{"a": 1}'`` -> dict).
+    Anything that isn't valid JSON (file paths, shell commands, prose) is
+    kept as the trimmed string — identical to how the model would pass it.
+    """
+    import json
+
+    s = raw.strip()
+    if s == "":
+        return ""
+    try:
+        return json.loads(s)
+    except (ValueError, TypeError):
+        return s
+
+
+def salvage_tool_calls_from_text(text: str) -> Tuple[List[Dict[str, Any]], str]:
+    """Recover bare ``<invoke>`` tool-call markup left in assistant text.
+
+    Returns ``(calls, cleaned_text)`` where ``calls`` is a list of
+    ``{"name": str, "arguments": {...}}`` dicts (empty when nothing is
+    salvageable) and ``cleaned_text`` is ``text`` with every salvaged
+    invoke block removed so the raw markup never reaches the user.
+
+    Only *complete* blocks (with a closing ``</invoke>``) are salvaged;
+    a truncated tail is left untouched so a half-streamed call is not
+    executed with partial arguments.
+    """
+    if not text or "invoke" not in text.lower():
+        return [], text
+
+    calls: List[Dict[str, Any]] = []
+
+    def _replace(match: "re.Match") -> str:
+        name = (match.group(1) or "").strip()
+        body = match.group(2) or ""
+        if not name:
+            # No tool name — leave the original markup in place.
+            return match.group(0)
+        args: Dict[str, Any] = {}
+        for pname, pval in _SALVAGE_PARAM_RE.findall(body):
+            key = (pname or "").strip()
+            if key:
+                args[key] = _coerce_salvaged_value(pval)
+        calls.append({"name": name, "arguments": args})
+        return ""
+
+    cleaned = _SALVAGE_INVOKE_RE.sub(_replace, text)
+    if not calls:
+        return [], text
+    return calls, cleaned.strip()
 
 
 class AnthropicTransport(ProviderTransport):
@@ -90,6 +180,22 @@ class AnthropicTransport(ProviderTransport):
                 if strip_tool_prefix and name.startswith(_MCP_PREFIX):
                     name = _unprefix_oauth_tool_name(name)
                 tool_calls.append(ToolCall(id=block.id, name=name, arguments=json.dumps(block.input)))
+
+        finish_reason = self.response_finish_reason(response)
+
+        # Anthropic OAuth occasionally returns malformed antml invoke markup as
+        # plain text instead of a structured tool_use block. Re-promote only
+        # complete calls; never execute a truncated call with partial arguments.
+        if not tool_calls and text_parts:
+            salvaged, cleaned = salvage_tool_calls_from_text("\n".join(text_parts))
+            if salvaged:
+                tool_calls.extend(
+                    ToolCall(id=None, name=call["name"], arguments=json.dumps(call.get("arguments", {})))
+                    for call in salvaged
+                )
+                text_parts = [cleaned] if cleaned else []
+                finish_reason = "tool_calls"
+
         provider_data = {"reasoning_details": reasoning_details} if reasoning_details else {}
         stop_details = _to_plain_data(getattr(response, "stop_details", None))
         if stop_details is not None:
@@ -100,7 +206,7 @@ class AnthropicTransport(ProviderTransport):
             provider_data["anthropic_content_blocks"] = ordered_blocks
         return NormalizedResponse(
             content="\n".join(text_parts) if text_parts else None, tool_calls=tool_calls or None,
-            finish_reason=self.response_finish_reason(response),
+            finish_reason=finish_reason,
             reasoning="\n\n".join(reasoning_parts) if reasoning_parts else None, usage=None,
             provider_data=provider_data or None,
         )
