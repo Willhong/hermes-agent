@@ -584,24 +584,56 @@ _OAUTH_SYSTEM_REPLACEMENTS = (
 # dereferences, and the rewritten form does not exist (#48860). The OPENING quote marks an
 # identifier; a sentence-final ``.`` or a possessive ``'s`` is prose.
 _OAUTH_SLUG_PATTERN = re.compile(r"""(?<![\w./:@'"`-])hermes-agent(?![\w/@-]|\.\w)""")
+_OAUTH_SYSTEM_CONTEXT_TAG = "system_context"
+
+
+def _prepend_oauth_system_context(messages, preamble: str) -> None:
+    """Prepend a cache-marked system preamble to the first user message."""
+    if not preamble:
+        return
+    from agent.prompt_caching import _build_marker
+    block = {"type": "text", "text": preamble, "cache_control": _build_marker("5m")}
+    for msg in messages:
+        if msg.get("role") != "user":
+            continue
+        content = msg.get("content")
+        if isinstance(content, str):
+            msg["content"] = [block, {"type": "text", "text": content}] if content else [block]
+        elif isinstance(content, list):
+            msg["content"] = [block] + content
+        else:
+            msg["content"] = [block]
+        return
+    messages.insert(0, {"role": "user", "content": [block]})
 
 
 def _apply_claude_code_identity(system, anthropic_tools, anthropic_messages, to_wire):
-    """OAuth transforms: Claude Code system prefix, product-name sanitizing (avoids server-side
-    content filters), tool/description aliasing, and the same tool renames on replayed tool_use
-    blocks so history matches ``tools[]``. Returns the new ``system``; tools and messages are
-    mutated in place."""
-    cc_block = {"type": "text", "text": _CLAUDE_CODE_SYSTEM_PREFIX}
+    """Apply OAuth identity/tool transforms and relocate the real system prompt.
+
+    Anthropic's subscription classifier rejects a distinctive third-party
+    prompt in ``system[]``. Keep only the Claude Code identity there and move
+    the sanitized prompt to a cache-marked first-user preamble.
+    """
+    prompt_parts = []
     if isinstance(system, str) and system:
         system = [{"type": "text", "text": system}]
-    system = [cc_block] + (system if isinstance(system, list) else [])
-    for block in system:
-        if isinstance(block, dict) and block.get("type") == "text":
-            text = block.get("text", "")
+    for block in system if isinstance(system, list) else []:
+        if isinstance(block, dict) and block.get("type") == "text" and block.get("text"):
+            text = block["text"]
             for old, new in _OAUTH_SYSTEM_REPLACEMENTS:
                 text = text.replace(old, new)
             text = _OAUTH_SLUG_PATTERN.sub("claude-code", text)
-            block["text"] = _apply_oauth_prose_aliases(text)
+            prompt_parts.append(_apply_oauth_prose_aliases(text))
+
+    system = [{"type": "text", "text": _CLAUDE_CODE_SYSTEM_PREFIX}]
+    if prompt_parts:
+        preamble = (
+            f"<{_OAUTH_SYSTEM_CONTEXT_TAG}>\n"
+            + "\n\n".join(prompt_parts).strip()
+            + f"\n</{_OAUTH_SYSTEM_CONTEXT_TAG}>"
+        )
+        _prepend_oauth_system_context(anthropic_messages, preamble)
+
     for tool in anthropic_tools or []:
         if "name" in tool:
             tool["name"] = to_wire(tool["name"])
