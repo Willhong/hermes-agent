@@ -2172,9 +2172,23 @@ def _build_switched_client(agent, new_provider, api_key, base_url, api_mode, new
         # Only fall back to ANTHROPIC_TOKEN for native Anthropic; other anthropic_messages providers
         # must never receive Anthropic credentials.
         is_native_anthropic = new_provider == "anthropic"
-        effective_key = api_key or agent.api_key or (
-            resolve_anthropic_token(model=getattr(agent, "model", None)) if is_native_anthropic else ""
-        ) or ""
+
+        def _usable_runtime_key(value):
+            if value is None:
+                return None
+            if not isinstance(value, str):
+                return value
+            stripped = value.strip()
+            return None if not stripped or stripped.lower() in {"none", "null", "undefined"} else stripped
+
+        explicit_key = _usable_runtime_key(api_key)
+        previous_key = _usable_runtime_key(getattr(agent, "api_key", None))
+        effective_key = (
+            explicit_key
+            or previous_key
+            or (resolve_anthropic_token(model=getattr(agent, "model", None)) if is_native_anthropic else "")
+            or ""
+        )
         # MiniMax OAuth: per-request callable token provider survives 15-min expiry (rationale in
         # agent_init.py).
         if new_provider == "minimax-oauth" and isinstance(effective_key, str) and effective_key:
