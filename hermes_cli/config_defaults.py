@@ -1396,6 +1396,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "skills": {
         "external_dirs": [],   # e.g. ["~/.agents/skills", "/shared/team-skills"]
         "index_desc_limit": 60,  # skill-index description chars (60..1024); wider routes better, costs tokens
+        # Skill discovery index rendering. "full" includes descriptions;
+        # "names_only" keeps every skill loadable while omitting descriptions.
+        # Per-platform values override the global mode.
+        "index_mode": "full",
+        "platform_index_mode": {},  # e.g. {"discord": "names_only"}
         # Where skill_manage-created skills go (empty = profile-local dir). When set, new skills land here
         # AND agent-facing instructions name this path; expanded (~, ${VAR}), relative to HERMES_HOME.
         "create_dir": "",

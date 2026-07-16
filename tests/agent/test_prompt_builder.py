@@ -297,6 +297,28 @@ class TestBuildSkillsSystemPrompt:
         full = build_skills_system_prompt()
         assert "Write threads" in full
 
+    def test_names_only_demotes_every_category_and_misses_cache_separately(
+        self, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        for cat, name in (("github", "pr-review"), ("media", "video-edit")):
+            d = tmp_path / "skills" / cat / name
+            d.mkdir(parents=True)
+            (d / "SKILL.md").write_text(
+                f"---\nname: {name}\ndescription: Does {name} things\n---\n"
+            )
+
+        compact = build_skills_system_prompt(names_only=True)
+        assert "github [names only]: pr-review" in compact
+        assert "media [names only]: video-edit" in compact
+        assert "Does pr-review things" not in compact
+        assert "Does video-edit things" not in compact
+        assert "reduce fixed prompt size" in compact
+
+        full = build_skills_system_prompt()
+        assert "Does pr-review things" in full
+        assert "Does video-edit things" in full
+
 
 
     def test_excludes_disabled_skills(self, monkeypatch, tmp_path):
