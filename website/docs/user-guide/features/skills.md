@@ -191,6 +191,25 @@ note naming the new skills with their descriptions and the removed ones. The not
 the system prompt itself picks up the change at the next compaction. `/reload-skills` is not needed
 for this, it still refreshes the `/skill-name` slash commands.
 
+### Compact skill indexes
+
+Large installations can keep every skill discoverable while omitting catalog
+descriptions from the fixed system prompt. Set a global mode or override it for
+one messaging platform:
+
+```yaml
+skills:
+  index_mode: full
+  platform_index_mode:
+    discord: names_only
+```
+
+`full` is the default. `names_only` renders each category as a compact list of
+skill names; the skills still load normally with `skill_view`, `skills_list`,
+and slash commands. Platform values override the global value. Start a new
+conversation after changing the setting so the conversation's cached system
+prompt is rebuilt.
+
 ## SKILL.md Format
 
 ```markdown

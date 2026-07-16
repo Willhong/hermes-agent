@@ -1432,6 +1432,11 @@ DEFAULT_CONFIG = {
     # and resolved; read-only — creation goes to ~/.hermes/skills/ unless create_dir redirects it.
     "skills": {
         "external_dirs": [],   # e.g. ["~/.agents/skills", "/shared/team-skills"]
+        # Skill discovery index rendering. "full" includes descriptions;
+        # "names_only" keeps every skill loadable while omitting descriptions.
+        # Per-platform values override the global mode.
+        "index_mode": "full",
+        "platform_index_mode": {},  # e.g. {"discord": "names_only"}
         # Where skill_manage-created skills go (empty = profile-local dir). When set, new skills
         # land here AND agent-facing instructions name this path; expanded (~, ${VAR}), relative to
         # HERMES_HOME, scanned alongside the local dir.

@@ -956,3 +956,35 @@ class TestConversationStartedTwoLine:
         vol = self._volatile(agent)
         assert "Conversation started:" not in vol
         assert "as of the last context rebuild" not in vol
+
+
+class TestPlatformSkillIndexMode:
+    def _skills_prompt(self, agent):
+        # The skills index moved to the volatile band (upstream 9b9cbdd7eb).
+        import agent.system_prompt as sp
+        return sp.build_system_prompt_parts(agent)["volatile"]
+
+    def test_discord_names_only_does_not_change_cli(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        monkeypatch.delenv("TERMINAL_CWD", raising=False)
+        (tmp_path / "config.yaml").write_text(
+            "skills:\n"
+            "  platform_index_mode:\n"
+            "    discord: names_only\n"
+        )
+        skill_dir = tmp_path / "skills" / "tools" / "web-search"
+        skill_dir.mkdir(parents=True)
+        (skill_dir / "SKILL.md").write_text(
+            "---\nname: web-search\ndescription: Search the web\n---\n"
+        )
+
+        discord_prompt = self._skills_prompt(
+            _make_agent(valid_tool_names=["skill_view"], platform="discord")
+        )
+        assert "tools [names only]: web-search" in discord_prompt
+        assert "Search the web" not in discord_prompt
+
+        cli_prompt = self._skills_prompt(
+            _make_agent(valid_tool_names=["skill_view"], platform="cli")
+        )
+        assert "Search the web" in cli_prompt

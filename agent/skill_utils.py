@@ -313,6 +313,37 @@ def parse_config_string_list(value) -> list[str]:
     return [str(item) for item in value] if isinstance(value, (list, tuple, set, frozenset)) else []
 
 
+_SKILL_INDEX_MODES = frozenset({"full", "names_only"})
+
+
+def get_skill_index_mode(platform: str | None = None) -> str:
+    """Resolve the skill-index rendering mode for an optional platform.
+
+    ``skills.platform_index_mode.<platform>`` overrides the global
+    ``skills.index_mode``. Unknown values fail safe to ``full`` so a typo
+    never silently removes descriptions from the model's discovery surface.
+    """
+    parsed = _load_raw_config()
+    skills_cfg = parsed.get("skills") if isinstance(parsed, dict) else None
+    if not isinstance(skills_cfg, dict):
+        return "full"
+
+    from gateway.session_context import get_session_env
+
+    resolved_platform = (
+        platform
+        or os.getenv("HERMES_PLATFORM")
+        or get_session_env("HERMES_SESSION_PLATFORM")
+    )
+    raw_mode = skills_cfg.get("index_mode", "full")
+    platform_modes = skills_cfg.get("platform_index_mode")
+    if resolved_platform and isinstance(platform_modes, dict):
+        raw_mode = platform_modes.get(resolved_platform, raw_mode)
+
+    mode = str(raw_mode).strip().lower()
+    return mode if mode in _SKILL_INDEX_MODES else "full"
+
+
 def _normalize_string_set(values) -> set[str]:
     return {name.strip() for name in parse_config_string_list(values) if name.strip()}
 
