@@ -77,6 +77,10 @@ class FakeThread:
 def adapter(monkeypatch):
     monkeypatch.setattr(discord_platform.discord, "DMChannel", FakeDMChannel, raising=False)
     monkeypatch.setattr(discord_platform.discord, "Thread", FakeThread, raising=False)
+    # Keep the fixture hermetic: a developer/CI environment that exports
+    # DISCORD_ALLOW_BOTS (e.g. from ~/.hermes/.env) would otherwise enable the
+    # bot-chatter history backfill, and these fakes expose no ``.history``.
+    monkeypatch.delenv("DISCORD_ALLOW_BOTS", raising=False)
 
     config = PlatformConfig(enabled=True, token="fake-token")
     adapter = DiscordAdapter(config)
