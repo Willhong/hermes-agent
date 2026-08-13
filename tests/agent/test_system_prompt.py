@@ -14,6 +14,26 @@ import pytest
 from agent.system_prompt import build_system_prompt, build_system_prompt_parts
 
 
+@pytest.fixture(autouse=True)
+def _drain_truncation_warnings():
+    """Isolate every test in this module from leaked truncation warnings.
+
+    build_system_prompt drains the process-wide _truncation_warnings
+    ContextVar and pushes each entry through agent._emit_status. The fake
+    agents here (SimpleNamespace) have no _emit_status, so a warning left in
+    the ContextVar by ANY earlier-running test — in this file or a sibling
+    file that built a real prompt — makes the next build crash with
+    AttributeError. This is a pre-existing cross-test isolation gap (it
+    reproduces on upstream too, e.g. test_prompt_builder → test_system_prompt);
+    draining before and after each test closes it regardless of run order.
+    """
+    from agent.prompt_builder import drain_truncation_warnings
+
+    drain_truncation_warnings()
+    yield
+    drain_truncation_warnings()
+
+
 def _make_agent(**overrides):
     base = dict(
         load_soul_identity=False,
