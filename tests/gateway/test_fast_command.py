@@ -238,3 +238,100 @@ async def test_fast_override_lands_under_the_recovered_telegram_topic_key(monkey
     assert "FAST" in response
     assert runner._resolve_session_service_tier(session_key=turn_key) == "priority"
     assert raw_key not in runner._session_service_tier_overrides
+
+
+@pytest.mark.asyncio
+async def test_run_agent_passes_priority_processing_to_gateway_agent(monkeypatch, tmp_path):
+    _install_fake_agent(monkeypatch)
+    runner = _make_runner()
+
+    (tmp_path / "config.yaml").write_text("agent:\n  service_tier: fast\n", encoding="utf-8")
+    monkeypatch.setattr(gateway_run, "_hermes_home", tmp_path)
+    monkeypatch.setattr(gateway_run, "_env_path", tmp_path / ".env")
+    monkeypatch.setattr(gateway_run, "load_dotenv", lambda *args, **kwargs: None)
+    monkeypatch.setattr(gateway_run, "_load_gateway_config", lambda: {})
+    # ``_load_service_tier`` was refactored to call ``_load_gateway_runtime_config``
+    # (which wraps ``_load_gateway_config`` plus env-expansion).  Since the test
+    # stubs ``_load_gateway_config`` to ``{}``, also stub the runtime wrapper
+    # directly so the priority routing assertions still exercise the live tier.
+    monkeypatch.setattr(
+        gateway_run,
+        "_load_gateway_runtime_config",
+        lambda: {"agent": {"service_tier": "fast"}},
+    )
+    monkeypatch.setattr(gateway_run, "_resolve_gateway_model", lambda config=None: "gpt-5.4")
+    monkeypatch.setattr(
+        gateway_run,
+        "_resolve_runtime_agent_kwargs",
+        lambda: {
+            "provider": "openrouter",
+            "api_mode": "chat_completions",
+            "base_url": "https://openrouter.ai/api/v1",
+            "api_key": "***",
+        },
+    )
+
+    import hermes_cli.tools_config as tools_config
+    monkeypatch.setattr(tools_config, "_get_platform_tools", lambda user_config, platform_key: {"core"})
+
+    _CapturingAgent.last_init = None
+    result = await runner._run_agent(
+        message="hi",
+        context_prompt="",
+        history=[],
+        source=_make_source(),
+        session_id="session-1",
+        session_key="agent:main:telegram:dm:12345",
+    )
+
+    assert result["final_response"] == "ok"
+    assert _CapturingAgent.last_init["service_tier"] == "priority"
+    # request_overrides moved out of AIAgent.__init__: upstream merges the
+    # per-turn service_tier override in run_turn_runner._merge_turn_request_overrides
+    # (covered by test_turn_route_injects_priority_processing_without_changing_runtime),
+    # so _run_agent only guarantees the service_tier itself reaches the agent.
+    assert (_CapturingAgent.last_init or {}).get("request_overrides", {}) in ({}, None)
+
+
+def test_attach_session_title_callback_wires_discord_semantic_rename():
+    """The Discord auto-thread lane installs an `_on_session_title` callback
+    that schedules a semantic thread rename for LLM-derived titles.
+
+    The auto-titler moved out of gateway `_run_agent` into the turn prologue
+    (`agent/turn_context.py` calls `maybe_auto_title` with `title_callback=
+    agent._on_session_title`), so the gateway now ATTACHES the callback via
+    `TurnRunner._attach_session_title_callback` before the run instead of
+    passing it into `_run_agent`. This verifies that attachment + the
+    llm-only rename predicate directly, independent of the titler internals.
+    """
+    runner = _make_runner()
+    agent = SimpleNamespace(session_id="session-1")
+    ctx = SimpleNamespace(source=_make_discord_auto_thread_source())
+
+    turn_runner = gateway_run.TurnRunner(runner, ctx)
+    turn_runner._attach_session_title_callback(agent, ctx)
+
+    # The lane must have installed the callback on the agent.
+    assert callable(getattr(agent, "_on_session_title", None))
+
+    with patch.object(runner, "_schedule_discord_semantic_thread_rename") as mock_schedule:
+        # A derived (non-llm) title must NOT spend the platform rename budget.
+        agent._on_session_title("Throwaway Derived Title", "derived")
+        mock_schedule.assert_not_called()
+
+        # An llm title fires the semantic rename exactly once.
+        agent._on_session_title("Semantic Session Title", "llm")
+
+    mock_schedule.assert_called_once()
+    assert mock_schedule.call_args.args[0] is ctx.source
+    assert mock_schedule.call_args.args[1] == "session-1"
+    assert mock_schedule.call_args.args[2] == "Semantic Session Title"
+
+
+def test_session_source_preserves_discord_auto_thread_metadata():
+    source = _make_discord_auto_thread_source()
+
+    restored = SessionSource.from_dict(source.to_dict())
+
+    assert restored.auto_thread_created is True
+    assert restored.auto_thread_initial_name == "raw user prompt"
