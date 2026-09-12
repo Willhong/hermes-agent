@@ -1966,6 +1966,17 @@ def _rescope_fallback_extra_body(agent, old_model: str, old_provider: str, old_b
         logger.debug("Failed to resolve extra_body for fallback %s; keeping current: %s", agent.model, _eb_err)
 
 
+def _rescope_fallback_fast_mode(agent) -> None:
+    """Drop Anthropic's ``speed`` when the fallback route doesn't bill fast mode that way.
+    The Codex Responses preflight rejects the field outright, so carrying it over turns the
+    rescuable rate limit that triggered the fallback into a non-retryable abort."""
+    try:
+        from agent.fast_mode import rescope_request_overrides
+        rescope_request_overrides(agent)
+    except Exception as _fast_err:
+        logger.debug("Failed to rescope fast-mode overrides for fallback %s: %s", agent.model, _fast_err)
+
+
 def try_activate_fallback(agent, reason: FailoverReason | None = None, reset_at=None) -> bool:
     """Switch to the next fallback model/provider in the chain; False when exhausted. Swaps client,
     model slug and provider in place so the retry loop continues on the new backend; client
@@ -2000,6 +2011,7 @@ def try_activate_fallback(agent, reason: FailoverReason | None = None, reset_at=
                 continue
             old_model, old_provider = bound
             fb_model = agent.model  # normalized by the binder
+            _rescope_fallback_fast_mode(agent)
             rewrite_prompt_model_identity(agent, fb_model, fb_provider)
 
             notice = (
