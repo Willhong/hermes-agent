@@ -841,6 +841,11 @@ class ResponsesApiTransport(ProviderTransport):
                     "(use request_overrides={'extra_body': ...} for wire-only fields)."
                 )
 
+        # ``speed`` is Anthropic Fast Mode's billing knob and has no Responses equivalent — the
+        # preflight rejects it outright. A provider fallback or a delegate child inheriting the
+        # parent's overrides can carry it here, so drop it on every Responses route (#84799).
+        kwargs.pop("speed", None)
+
         _sanitize_astra_request_kwargs(kwargs, model, params.get("base_url"))
 
         _bound_prompt_cache_key_field(kwargs)

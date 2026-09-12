@@ -118,3 +118,32 @@ def mark_fast_mode_unavailable(agent: Any) -> bool:
         return False
     unavailable.add(model)
     return True
+
+
+def rescope_request_overrides(agent: Any) -> None:
+    """Drop a stale Anthropic ``speed`` override after the agent's route changed.
+
+    ``speed`` is Anthropic Fast Mode's billing knob and has no equivalent on any other wire — the
+    Codex Responses preflight rejects it outright (``unsupported field(s): speed``), turning the
+    rate-limit fallback it rode in on into a non-retryable abort. A provider fallback or a
+    ``/model`` switch keeps ``agent.request_overrides`` verbatim, so the key has to be re-checked
+    against the new route. ``service_tier`` needs no such handling: only the OpenAI-wire builders
+    splat overrides into the request (the Anthropic builder reads ``speed`` and nothing else), and
+    the xAI Responses route strips unsupported tiers itself.
+    """
+    overrides = getattr(agent, "request_overrides", None) or {}
+    if overrides.get("speed") != "fast":
+        return
+    from hermes_cli.models import resolve_fast_mode_overrides
+
+    base_url = getattr(agent, "base_url", None)
+    if getattr(agent, "api_mode", None) == "anthropic_messages":
+        base_url = getattr(agent, "_anthropic_base_url", None) or base_url
+    fresh = resolve_fast_mode_overrides(
+        getattr(agent, "model", None), provider=getattr(agent, "provider", None), base_url=base_url
+    ) or {}
+    if fresh.get("speed") == "fast":  # the new route bills fast mode the same way — keep the pin
+        return
+    overrides = dict(overrides)
+    overrides.pop("speed", None)
+    agent.request_overrides = overrides
