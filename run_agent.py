@@ -491,6 +491,37 @@ class AIAgent(
         that is wire trouble, not local validation, so it follows the truncated-JSON retry path."""
         return getattr(self, "api_mode", None) == "anthropic_messages" and is_provider_stream_parse_error(error)
 
+    def _is_invalid_escape_stream_error(self, error: BaseException) -> bool:
+        """Return True for the Anthropic streaming ``invalid escape`` failure.
+
+        When Claude emits a tool call whose input JSON contains a JSON-*invalid*
+        backslash escape — a raw regex (``\\d``, ``\\w``), a Windows path
+        (``C:\\Users``), a ``\\ `` (backslash-space), etc. — the Anthropic SDK's
+        incremental ``jiter.from_json`` accumulate raises ``ValueError("invalid
+        escape at line 1 column N")`` while stitching the streamed
+        ``input_json_delta`` chunks. Reproduced across every ``partial_mode``
+        (True / trailing-strings / False): re-streaming the identical turn is
+        deterministically doomed, so the pre-fix behaviour fell straight through
+        to the provider fallback chain and silently swapped ``claude-opus-4-8``
+        for the Codex fallback mid-session.
+
+        The non-streaming path (``messages.create``) never runs this client-side
+        partial parser — the Anthropic server returns the fully normalized tool
+        ``input`` as a dict — so the correct recovery is to flip this turn to
+        non-streaming and retry the SAME provider, NOT to fail over to a
+        different model. Callers gate on this to set ``_force_nonstream_next_call``
+        (a per-turn one-shot, distinct from the session-wide ``_disable_streaming``).
+        Kept separate from ``_is_provider_stream_parse_error`` (the transient
+        ``expected ident`` malformed-frame retry) — different error, different recovery.
+        """
+        if getattr(self, "api_mode", None) != "anthropic_messages":
+            return False
+        if not isinstance(error, ValueError):
+            return False
+        if isinstance(error, (UnicodeEncodeError, json.JSONDecodeError)):
+            return False
+        return "invalid escape at line" in str(error).strip().lower()
+
     _log_stream_retry = _forward("agent.stream_diag", "log_stream_retry")
     _emit_stream_drop = _forward("agent.stream_diag", "emit_stream_drop")
 

@@ -3595,6 +3595,37 @@ class _StreamingCall(StreamingWaitMonitor):
         _is_sse_conn_err = not _is_timeout and not _is_conn_err and _is_sse_connection_error(e)
         _is_transient = _is_timeout or _is_conn_err or _is_sse_conn_err or _is_stream_parse_err
 
+        # ── Anthropic streaming "invalid escape" flip ──────────────────────
+        # Claude emitted a tool call whose input JSON carries a JSON-invalid
+        # backslash escape (raw regex \d/\w, Windows path C:\..., backslash-space).
+        # The SDK's incremental jiter parse raises ValueError("invalid escape ...")
+        # on EVERY partial_mode, so re-streaming the same turn is deterministically
+        # doomed — which is why this used to fall through to the provider fallback
+        # chain and swap claude-opus-4-8 for the Codex fallback mid-session.
+        # messages.create() (non-streaming) never runs the client-side partial
+        # parser (server returns the normalized tool input as a dict), so set a
+        # ONE-SHOT non-streaming flag and propagate the error as a plain stop
+        # (result["error"]=e, return False). The main retry loop re-issues the
+        # SAME turn on the SAME provider, and _should_stream honours
+        # _force_nonstream_next_call for that one retry — preserving the primary
+        # model and restoring streaming UX on later turns. A tool_use turn fires
+        # no user-visible text delta, so deltas_were_sent is already False here;
+        # this must run BEFORE the partial-delivery branch either way. Gated on
+        # not-already-flipped so a doubly-failing turn can't loop forever.
+        if (
+            self.agent._is_invalid_escape_stream_error(e)
+            and not getattr(self.agent, "_disable_streaming", False)
+            and not getattr(self.agent, "_force_nonstream_next_call", False)
+        ):
+            self.agent._force_nonstream_next_call = True
+            logger.warning(
+                "Anthropic stream hit JSON invalid-escape in tool input; forcing "
+                "non-streaming for the next retry on the same provider (no model "
+                "fallback): %s", e,
+            )
+            self.result["error"] = e
+            return False
+
         if not self.deltas_were_sent["yes"] and not getattr(self.agent, "_stream_options_unsupported", False) and _rejects_stream_options(e):
             # Nothing streamed yet: drop the usage extension for this session and re-open.
             self.agent._stream_options_unsupported = True

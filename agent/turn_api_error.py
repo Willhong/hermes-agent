@@ -288,7 +288,22 @@ def settle_unrecovered_error(
     # ``FailoverReason.billing`` (402) is deliberately NOT excluded: pool rotation and
     # eager fallback already gave up, so retrying only burns paid requests on a depleted
     # balance. Mirrors 401/403.
-    is_local_validation_error = _is_local_validation_error(api_error)
+    #
+    # The Anthropic streaming "invalid escape" ValueError is the exception: it is a
+    # transient wire-parse failure, NOT a local programming bug. Its handler in
+    # chat_completion_helpers._handle_stream_error already set _force_nonstream_next_call
+    # and propagated so the SAME turn retries on the SAME provider with streaming flipped
+    # off (messages.create returns the normalized tool input, never running the client-side
+    # partial parser). Classifying it as a local validation error here would take the
+    # non-retryable client-error path and eagerly fall back to another provider — defeating
+    # the flip (opus silently swapped for the Codex fallback mid-session). Gated on the
+    # one-shot flag so only a flip that actually armed the non-stream retry is spared; a bare
+    # invalid-escape with the flag already consumed still classifies normally (no infinite loop).
+    _flipped_invalid_escape = (
+        getattr(agent, "_force_nonstream_next_call", False)
+        and agent._is_invalid_escape_stream_error(api_error)
+    )
+    is_local_validation_error = _is_local_validation_error(api_error) and not _flipped_invalid_escape
     # ``recover_after_classification`` sets ``image_shrink_retry_attempted`` BEFORE it runs the shrink,
     # so an image-size rejection reaching this point with the flag set had nothing left to shrink (the
     # excess is text on a host whose cap is payload-scoped, or an unshrinkable image). Re-sending the
