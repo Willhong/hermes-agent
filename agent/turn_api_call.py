@@ -48,6 +48,15 @@ def _should_stream(agent: Any) -> bool:
     must opt in; ACP transports and explicit session/provider disables stay non-streaming."""
     if getattr(agent, "_disable_streaming", False):
         return False
+    # One-shot non-streaming: the Anthropic stream hit a JSON invalid-escape in a
+    # tool input on the previous attempt (a per-turn, per-tool-input condition —
+    # NOT a session-wide provider limitation). Take the non-streaming path for THIS
+    # retry only so the server returns the normalized tool input, then clear the
+    # flag so later turns keep streaming UX. Set by the invalid-escape handler in
+    # chat_completion_helpers._handle_stream_error.
+    if getattr(agent, "_force_nonstream_next_call", False):
+        agent._force_nonstream_next_call = False
+        return False
     _base = str(agent.base_url or "").lower()
     if _base.startswith(("acp://", "acp+tcp://")):
         return False
