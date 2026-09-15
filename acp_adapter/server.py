@@ -813,11 +813,16 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
             # working directory — otherwise it advertises the Hermes workspace while tools are
             # rooted at the client's project and edits land outside it. ``cron_session=""`` masks
             # any leaked process-global HERMES_CRON_SESSION.
+            # ``async_delivery=False``: the ACP adapter has no completion_queue consumer (upstream
+            # #62548, fix PR #62558 unmerged), so a detached delegate_task result would sit in
+            # async_delegations as delivery_state=pending forever. Declaring the channel stateless
+            # makes delegate_task take the synchronous ``no_async`` fallback and return in-turn.
             def _session_context() -> Callable[[], None]:
                 from gateway.session_context import clear_session_vars, set_session_vars
 
                 tokens = set_session_vars(
                     session_key=session_id, session_id=session_id, cwd=state.cwd, cron_session="",
+                    async_delivery=False,
                 )
                 return lambda: clear_session_vars(tokens)
 
