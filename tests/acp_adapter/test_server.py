@@ -482,6 +482,38 @@ class TestPrompt:
         closes = [e for e in seen_before_response if isinstance(e, ToolCallProgress) and e.tool_call_id == start.tool_call_id]
         assert [e.status for e in closes] == ["failed"]
 
+    @pytest.mark.asyncio
+    async def test_prompt_declares_channel_unable_to_receive_async_delivery(self, agent, mock_manager):
+        """ACP has no completion_queue consumer (upstream #62548), so a detached delegate_task
+        result would never re-enter the session. The prompt path must declare the channel
+        stateless so delegate_task takes its synchronous ``no_async`` fallback in-turn."""
+        from gateway.session_context import async_delivery_supported
+
+        resp = await agent.new_session(cwd=".")
+        state = mock_manager.get_session(resp.session_id)
+
+        captured: dict[str, bool] = {}
+
+        def _run(*args, **kwargs):
+            captured["async_delivery"] = async_delivery_supported()
+            return {"final_response": "ok", "messages": []}
+
+        state.agent.run_conversation = _run
+        state.agent.model = "test-model"
+        state.agent.provider = "openrouter"
+
+        mock_conn = MagicMock(spec=acp.Client)
+        mock_conn.session_update = AsyncMock()
+        agent._conn = mock_conn
+
+        await agent.prompt(
+            prompt=[TextContentBlock(type="text", text="hi")],
+            session_id=resp.session_id,
+        )
+
+        assert captured.get("async_delivery") is False
+        # Outside the turn the declaration must not leak into the reused thread.
+        assert async_delivery_supported() is True
 
 
 
