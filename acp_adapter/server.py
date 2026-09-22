@@ -376,7 +376,11 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
             raise ModelRejected(result.error_message or f"Cannot switch to {raw_model}")
         target_provider, new_model = result.target_provider, result.new_model
         endpoint: dict[str, Any] = {}
-        if keep_endpoint and not (current_provider and target_provider != current_provider):
+        # Preserve a live custom endpoint only when the old provider is known and unchanged.
+        # A freshly built direct-provider agent may expose ``provider == ""`` while still carrying
+        # Anthropic's base_url; treating that unknown provider as "same" leaks the Anthropic endpoint
+        # into an explicit Codex switch and sends ``gpt-*`` to api.anthropic.com.
+        if keep_endpoint and current_provider and target_provider == current_provider:
             endpoint = {
                 "base_url": getattr(state.agent, "base_url", None), "api_mode": getattr(state.agent, "api_mode", None)
             }

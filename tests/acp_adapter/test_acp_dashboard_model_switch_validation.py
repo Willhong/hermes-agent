@@ -74,6 +74,25 @@ def test_acp_explicit_provider_prefix_becomes_explicit_provider(monkeypatch):
     assert made["requested_provider"] == "anthropic" and made["base_url"] == "https://api.anthropic.com"
 
 
+def test_acp_cross_provider_switch_does_not_keep_endpoint_when_live_provider_is_empty(monkeypatch):
+    """A fresh direct-provider agent may expose ``provider == ""`` even though its base URL is
+    Anthropic. An explicit Codex selection must resolve its own endpoint instead of inheriting that URL."""
+    monkeypatch.setattr(
+        "hermes_cli.model_switch.switch_model",
+        lambda **_kw: ModelSwitchResult(
+            success=True, new_model="gpt-5.6-sol-900k", target_provider="openai-codex"))
+    agent, made = _acp_agent()
+    state = _state()
+    state.agent.provider = ""
+
+    old, new_provider, model = agent._switch_model(  # type: ignore[arg-type]
+        state, "openai-codex:gpt-5.6-sol-900k", keep_endpoint=True)
+
+    assert (old, new_provider, model) == ("", "openai-codex", "gpt-5.6-sol-900k")
+    assert made["requested_provider"] == "openai-codex"
+    assert "base_url" not in made and "api_mode" not in made
+
+
 def test_acp_set_session_model_runs_switch_model_off_the_event_loop(monkeypatch):
     """``switch_model`` does ~10 s of sync network I/O on a cold cache; ACP must run it on a
     worker thread (like the gateway) or every session in the process stalls."""
