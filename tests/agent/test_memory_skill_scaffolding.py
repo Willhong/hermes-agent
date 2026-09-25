@@ -125,3 +125,30 @@ class TestMemoryManagerStripsScaffolding:
         mgr.flush_pending(timeout=5.0)
         assert provider.synced == []
 
+
+
+_ACP_CLIENT_TURN = (
+    "<system_instructions>\n"
+    "If the user asks you to move this thread to another checkout, call `update_environment_directory`.\n"
+    "</system_instructions>\n\n"
+    "hindsight 문제없나"
+)
+
+
+class TestMemoryManagerStripsClientInstructions:
+    """ACP clients prepend tool-usage instructions to the first user turn; storing them made
+    providers remember the client's tool manual as the user's own preferences."""
+
+    def test_sync_and_prefetch_get_only_the_users_words(self):
+        mgr, provider = _manager_with_recorder()
+        mgr.sync_all(_ACP_CLIENT_TURN, "Done.")
+        mgr.queue_prefetch_all(_ACP_CLIENT_TURN)
+        mgr.flush_pending(timeout=5.0)
+        assert provider.synced == ["hindsight 문제없나"]
+        assert provider.queued == ["hindsight 문제없나"]
+
+    def test_instructions_only_turn_reaches_no_provider(self):
+        mgr, provider = _manager_with_recorder()
+        mgr.sync_all(_ACP_CLIENT_TURN.split("\n\n")[0], "Done.")
+        mgr.flush_pending(timeout=5.0)
+        assert provider.synced == []

@@ -33,6 +33,8 @@ from tools.registry import tool_error
 
 logger = logging.getLogger(__name__)
 
+_CLIENT_INSTRUCTIONS_RE = re.compile(r'<system_instructions>.*?</system_instructions>\s*', re.DOTALL)
+
 # Providers that predate the checkpoint-API attribute are on the best-effort v1 contract.
 _LEGACY_PRE_COMPRESS_API_VERSION = 1
 
@@ -353,9 +355,15 @@ class MemoryManager:
                                       level=logging.WARNING)
         return "\n\n".join(b for b in blocks if b and b.strip())
 
-    # A /skill or /bundle turn embeds the whole skill body in the model-facing message;
-    # providers get just the user's instruction (None for a bare invocation).
-    _strip_skill_scaffolding = staticmethod(extract_user_instruction_from_skill_message)
+    # A /skill or /bundle turn embeds the whole skill body in the model-facing message, and ACP
+    # clients (BB) prepend a <system_instructions> tool-usage block to the first user turn;
+    # providers get just the user's words (None when nothing of the user's remains).
+    @staticmethod
+    def _strip_skill_scaffolding(content: Any) -> Optional[str]:
+        text = extract_user_instruction_from_skill_message(content)
+        if not text or "<system_instructions>" not in text:
+            return text
+        return _CLIENT_INSTRUCTIONS_RE.sub("", text).strip() or None
 
     def prefetch_all(self, query: str, *, session_id: str = "") -> str:
         """Merge non-empty prefetch context from all providers (failures are non-fatal)."""
