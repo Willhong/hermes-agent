@@ -5934,13 +5934,17 @@ def _get_cached_client(
             # foreign loop stays force-neutered.
             _close_cached_client(cached_client, close_async=cached_loop is not None and cached_loop.is_closed())
             del _client_cache[cache_key]
-    # Build outside the lock. For pool-backed providers derive the key from the pool entry:
+    # Build outside the lock. For pool-backed API-key providers derive the key from the pool entry:
     # resolve_api_key_provider_credentials prefers env vars, which would bypass pool rotation
-    # and retry an exhausted key. A pinned ``custom:<name>`` peeks only its entry's rows.
+    # and retry an exhausted key. A pinned ``custom:<name>`` peeks only its entry's rows. Not for
+    # OAuth entries: ``peek()`` is read-only (no refresh, no rotation), so forwarding its token as
+    # ``explicit_api_key`` skips the provider's select+refresh path and pins the request and its
+    # retry to a stale credential (repeated Codex aux 401s).
     effective_api_key = api_key
     if not effective_api_key:
         _pool = pool_for_aux_provider(provider, _normalize_aux_provider(provider), lambda k: _load_pool_with_credentials(k, " (peek)"))
-        if _pool is not None and (_pe := _peek_pool_entry(provider, _pool)) is not None:
+        if (_pool is not None and (_pe := _peek_pool_entry(provider, _pool)) is not None
+                and getattr(_pe, "auth_type", None) == "api_key"):
             effective_api_key = _pool_runtime_api_key(_pe) or api_key
     client, default_model = resolve_provider_client(
         provider, model, async_mode, explicit_base_url=base_url, explicit_api_key=effective_api_key,
