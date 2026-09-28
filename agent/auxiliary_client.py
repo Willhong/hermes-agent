@@ -2910,10 +2910,14 @@ def _codex_base_url_override() -> str:
     return _scoped_key_env("HERMES_CODEX_BASE_URL").rstrip("/")
 
 
-def _build_codex_client(model: str) -> tuple[Optional[Any], Optional[str]]:
+def _build_codex_client(
+    model: str, explicit_api_key: Optional[str] = None, explicit_base_url: Optional[str] = None,
+) -> tuple[Optional[Any], Optional[str]]:
     """CodexAuxiliaryClient for an explicit model; (None, None) without a Codex OAuth token.
 
-    No auto-selected default: the Codex model allow-list is undocumented and drifts.
+    No auto-selected default: the Codex model allow-list is undocumented and drifts. A live runtime
+    credential (``explicit_api_key``) wins over the pool/auth store so an auxiliary fallback stays on
+    the exact account already serving the conversation.
     """
     if not model:
         logger.warning(
@@ -2921,9 +2925,13 @@ def _build_codex_client(model: str) -> tuple[Optional[Any], Optional[str]]:
             "pass model explicitly (auxiliary.<task>.model in config.yaml)."
         )
         return None, None
-    codex_token, base_url = _resolve_codex_credential_and_base()
-    if not codex_token:
-        return None, None
+    if explicit_api_key:
+        codex_token = explicit_api_key
+        base_url = explicit_base_url or _codex_base_url_override() or _CODEX_AUX_BASE_URL
+    else:
+        codex_token, base_url = _resolve_codex_credential_and_base()
+        if not codex_token:
+            return None, None
     logger.debug("Auxiliary client: Codex OAuth (%s via Responses API)", model)
     real_client = _create_openai_client(
         api_key=codex_token, base_url=base_url,
@@ -4196,18 +4204,54 @@ def _failed_backend_skip(
 def _try_main_agent_model_fallback(
     failed_provider: str, task: str | None = None, reason: str = "error",
     failed_model: Optional[str] = None, failed_base_url: str = "", failure_scope: Any = None,
+    main_runtime: Optional[dict[str, Any]] = None,
 ) -> tuple[Optional[Any], Optional[str], str]:
-    """Last-resort fallback to the main agent provider + model after the configured chain is exhausted.
+    """Last-resort fallback to the ACTIVE main agent provider + model after the configured chain is exhausted.
     ``failed_model`` scoping per ``_failed_backend_skip``; same-URL custom endpoints serve many models,
-    so a hung aux model says nothing about the main model's health. Returns (client, model, label) or (None, None, "")."""
-    main_provider = (_read_main_provider() or "").strip()
-    main_model = (_read_main_model() or "").strip()
+    so a hung aux model says nothing about the main model's health. Returns (client, model, label) or (None, None, "").
+
+    The live ``main_runtime`` snapshot wins over config.yaml: the main conversation may already have failed
+    over to another provider/model, and re-reading the configured primary would retry that stale route.
+    Without an explicit snapshot only the session-local ContextVar is consulted — never the process-global
+    legacy mirror, which may belong to another session."""
+    if main_runtime is None:
+        scoped_runtime = _RUNTIME_MAIN_CONTEXT.get()
+        runtime = _normalize_main_runtime(scoped_runtime) if scoped_runtime else {}
+    else:
+        runtime = _normalize_main_runtime(main_runtime)
+    runtime_provider = str(runtime.get("provider") or "").strip()
+    runtime_model = str(runtime.get("model") or "").strip()
+    using_runtime = bool(runtime_provider and runtime_model)
+    if using_runtime:
+        main_provider, main_model = runtime_provider, runtime_model
+    else:
+        main_provider = (_read_main_provider() or "").strip()
+        main_model = (_read_main_model() or "").strip()
+    resolution_kwargs: Dict[str, Any] = {}
+    if using_runtime:
+        resolution_kwargs = {
+            "explicit_base_url": runtime.get("base_url") or None,
+            "explicit_api_key": runtime.get("api_key") or None,
+            "api_mode": runtime.get("api_mode") or None,
+            "main_runtime": runtime,
+        }
+        if main_provider.startswith("custom:") and runtime.get("base_url"):
+            # Config-less named custom provider (live runtime only): collapse to the anonymous custom arm
+            # so the runtime endpoint + key are used, mirroring _resolve_auto_route (#34777).
+            _has_named_entry = False
+            with contextlib.suppress(ImportError):
+                from hermes_cli.runtime_provider import _get_named_custom_provider
+                _has_named_entry = _get_named_custom_provider(main_provider) is not None
+            if not _has_named_entry:
+                main_provider = "custom"
     if main_provider.lower() == "moa":
         # MoA virtual provider: fall back to the preset's aggregator (the acting model).
         _agg_provider, _agg_model = _resolve_moa_aggregator(main_model)
         if not _agg_provider or not _agg_model:
             return None, None, ""
         main_provider, main_model = _agg_provider, _agg_model
+        # Runtime endpoint/auth belong to the moa:// facade, not the aggregator's real provider.
+        resolution_kwargs = {}
     if not main_provider or not main_model or main_provider.lower() in {"auto", ""}:
         return None, None, ""
     if task == "vision" and (
@@ -4217,7 +4261,7 @@ def _try_main_agent_model_fallback(
         logger.info("Auxiliary vision: %s on %s — main agent provider %s accepts no image input, not falling back",
                     reason, failed_provider, main_provider)
         return None, None, ""
-    main_base_url = _custom_health_base_url(main_provider)
+    main_base_url = _custom_health_base_url(main_provider, resolution_kwargs.get("explicit_base_url"))
     if _failed_backend_skip(
             failed_provider, failed_model, failed_base_url=failed_base_url,
             failure_scope=failure_scope)(main_provider, main_model, main_base_url):
@@ -4226,7 +4270,8 @@ def _try_main_agent_model_fallback(
         _log_skip_unhealthy(main_provider, task, base_url=main_base_url)
         return None, None, ""
     try:
-        client, resolved_model = resolve_provider_client(provider=main_provider, model=main_model)
+        client, resolved_model = resolve_provider_client(
+            provider=main_provider, model=main_model, **resolution_kwargs)
     except Exception:
         client, resolved_model = None, None
     if client is None:
@@ -4953,7 +4998,11 @@ def _resolve_openai_codex_branch(req: _ResolveRequest) -> _ResolveResult:
         raw_client = _create_openai_client(api_key=codex_token, base_url=base_url,
                                            default_headers=_codex_cloudflare_headers(codex_token, base_url=base_url))
         return raw_client, _normalize_resolved_model(model, req.provider)
-    client, default = _build_codex_client(model)
+    client, default = _build_codex_client(
+        model,
+        explicit_api_key=req.explicit_api_key if isinstance(req.explicit_api_key, str) else None,
+        explicit_base_url=req.explicit_base_url,
+    )
     return _route_or_warn(req, client, default, no_token_msg)
 
 
@@ -7783,7 +7832,8 @@ def _ladder_provider_fallback(first_err: Exception, route: _LadderRoute):
     elif fb_client is None and not explicit_auth_with_task_chain:
         fb_client, fb_model, fb_label = _try_main_agent_model_fallback(
             resolved_provider, task, reason=reason, failed_model=_chain_failed_model,
-            failed_base_url=route.base_info, failure_scope=_chain_failure_scope)
+            failed_base_url=route.base_info, failure_scope=_chain_failure_scope,
+            main_runtime=route.main_runtime)
     # Ordered walk: a candidate that returns None was quarantined (dead credential or a capacity
     # error such as a quota 429) and is now unhealthy, so re-walking the CONFIGURED chains first
     # lands on the next entry, then discovery where the selection policy allows it (#106367).
