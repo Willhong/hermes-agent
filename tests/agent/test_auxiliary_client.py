@@ -694,7 +694,7 @@ class TestBuildCodexClient:
                 side_effect=AssertionError("credential pool should not be read"),
             ),
             patch(
-                "agent.auxiliary_client._read_codex_access_token",
+                "agent.auxiliary_client._read_codex_singleton_token",
                 side_effect=AssertionError("auth store should not be read"),
             ),
             patch("agent.auxiliary_client.OpenAI") as mock_openai,

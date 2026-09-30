@@ -62,14 +62,16 @@ class TestFlippedInvalidEscapeIsRetryable:
         err = ValueError("invalid escape at line 1 column 357")
         assert _is_client_error_local_part(agent, err) is False
 
-    def test_invalid_escape_without_flag_still_classifies_normally(self):
-        """A bare invalid-escape ValueError with the flag NOT armed (retry
-        already consumed) still classifies as a local validation error — the
-        exclusion is gated on the one-shot flag, so it cannot loop forever."""
+    def test_invalid_escape_without_flag_is_transient_upstream(self):
+        """Upstream now lists ``invalid escape at line`` in
+        PROVIDER_STREAM_PARSE_MARKERS, so a bare invalid-escape ValueError is a
+        transient provider stream-parse failure (retryable) even with the flag
+        NOT armed. The bounded-retry guarantee comes from the retry budget, not
+        from this classification; the carry only adds the non-stream flip."""
         agent = _make_anthropic_agent()
         assert getattr(agent, "_force_nonstream_next_call", False) is False
         err = ValueError("invalid escape at line 1 column 357")
-        assert _is_client_error_local_part(agent, err) is True
+        assert _is_client_error_local_part(agent, err) is False
 
     def test_unrelated_valueerror_still_non_retryable(self):
         """A genuine local ValueError (programming bug) stays non-retryable even

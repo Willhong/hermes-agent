@@ -248,7 +248,7 @@ async def test_run_agent_passes_priority_processing_to_gateway_agent(monkeypatch
     (tmp_path / "config.yaml").write_text("agent:\n  service_tier: fast\n", encoding="utf-8")
     monkeypatch.setattr(gateway_run, "_hermes_home", tmp_path)
     monkeypatch.setattr(gateway_run, "_env_path", tmp_path / ".env")
-    monkeypatch.setattr(gateway_run, "load_dotenv", lambda *args, **kwargs: None)
+    monkeypatch.setattr(gateway_run, "load_dotenv", lambda *args, **kwargs: None, raising=False)
     monkeypatch.setattr(gateway_run, "_load_gateway_config", lambda *a, **k: {"agent": {"service_tier": "fast"}})
     monkeypatch.setattr(gateway_run, "_resolve_gateway_model", lambda config=None: "gpt-5.4")
     monkeypatch.setattr(
@@ -299,7 +299,9 @@ def test_attach_session_title_callback_wires_discord_semantic_rename():
     agent = SimpleNamespace(session_id="session-1")
     ctx = SimpleNamespace(source=_make_discord_auto_thread_source())
 
-    turn_runner = gateway_run.TurnRunner(runner, ctx)
+    from gateway.run_turn_runner import TurnRunner
+
+    turn_runner = TurnRunner(runner, ctx)
     turn_runner._attach_session_title_callback(agent, ctx)
 
     # The lane must have installed the callback on the agent.
