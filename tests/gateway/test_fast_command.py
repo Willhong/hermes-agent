@@ -297,7 +297,8 @@ def test_attach_session_title_callback_wires_discord_semantic_rename():
     """
     runner = _make_runner()
     agent = SimpleNamespace(session_id="session-1")
-    ctx = SimpleNamespace(source=_make_discord_auto_thread_source())
+    # Upstream reads ctx.session_key to recover auto-thread markers from the routing entry.
+    ctx = SimpleNamespace(source=_make_discord_auto_thread_source(), session_key="agent:main:discord:thread:999")
 
     from gateway.run_turn_runner import TurnRunner
 
