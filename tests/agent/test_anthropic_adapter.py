@@ -1828,7 +1828,10 @@ def test_oauth_system_prompt_sanitizer_preserves_docs_url():
         is_oauth=True,
     )
 
-    system_text = "\n".join(block["text"] for block in kwargs["system"])
+    # Local carry: the OAuth path keeps only the Claude Code identity in system[] and relocates
+    # the sanitized prompt to a cache-marked preamble on the first user message.
+    preamble = kwargs["messages"][0]["content"][0]["text"]
+    system_text = "\n".join(block["text"] for block in kwargs["system"]) + "\n" + preamble
     assert "Claude Code by Anthropic uses claude-code skills." in system_text
     assert "https://hermes-agent.nousresearch.com/docs" in system_text
     # Paths and repo slugs are addresses too: a subagent told to run
@@ -1839,7 +1842,7 @@ def test_oauth_system_prompt_sanitizer_preserves_docs_url():
     assert "skill_view(name='hermes-agent')" in system_text  # a quoted slug is an identifier
     assert "built by claude-code." in system_text  # a sentence-final dot is prose
     assert "claude-code's docs" in system_text  # so is a possessive
-    assert kwargs["system"][-1]["text"].count("claude-code") == 3  # the caller's block, not the CC prefix
+    assert preamble.count("claude-code") == 3  # the caller's block, not the CC prefix
 
 
 def test_unsupported_inline_image_subtype_downgrades_to_text_for_anthropic(monkeypatch):
