@@ -270,7 +270,8 @@ class GatewayTurnPersistenceMixin:
             from gateway.runtime_footer import build_footer_line as _bfl
             return _bfl(
                 user_config=_load_gateway_config(),
-                platform_key=_platform_config_key(source.platform), model=agent_result.get("model"),
+                platform_key=self._hmwa_footer_platform_key(source, _platform_config_key),
+                model=agent_result.get("model"),
                 context_tokens=agent_result.get("last_prompt_tokens", 0) or 0,
                 context_length=agent_result.get("context_length") or None,
                 cwd=_terminal_scope_cwd(""), turn_seconds=_turn_seconds,
@@ -280,6 +281,19 @@ class GatewayTurnPersistenceMixin:
         except Exception as _footer_err:
             logger.debug("runtime_footer build failed: %s", _footer_err)
             return ""
+
+    def _hmwa_footer_platform_key(self, source, platform_config_key):
+        """Footer config key for this turn's surface. A LOCAL session's frozen policy names its real
+        surface (``acp``, ``tui``, ``desktop``, ...), so ``display.platforms.acp.runtime_footer`` can
+        differ from ``cli``; the display settings resolver already keys on ``policy.platform``."""
+        try:
+            from gateway.session_policy import policy_for_source
+            policy = policy_for_source(self, source)
+            if policy is not None and getattr(policy, "platform", None):
+                return policy.platform
+        except Exception as _policy_err:
+            logger.debug("runtime_footer surface lookup failed: %s", _policy_err)
+        return platform_config_key(source.platform)
 
     async def _hmwa_post_turn_hooks(self, hook_ctx, agent_result, response):
         """agent:end hook, process-watcher scheduling, and watch-notification drain."""
