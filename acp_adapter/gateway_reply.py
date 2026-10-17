@@ -126,6 +126,14 @@ class GatewayReplyMixin:
             return "" if not streamed and text.strip() in {s.strip() for s in shown} else remainder
         if text.strip() == streamed.strip():
             return ""
+        # The owner's final may differ from its own stream only around it: a stream that opened with
+        # whitespace the final trimmed, a show_reasoning block prepended (already shown as thought
+        # chunks), a one-line runtime footer appended. The streamed body is on screen; add only the footer.
+        body = streamed.strip()
+        if body and (at := text.rfind(body)) != -1:
+            head, tail = text[:at].strip(), text[at + len(body):]
+            if (not head or head.startswith("💭")) and "\n" not in tail.strip():
+                return tail if tail.strip() else ""
         return "\n\n" + text
 
     async def _close_card(self, editor_id, tool_call, options, response):
