@@ -868,6 +868,7 @@ class TestBuildCodexClient:
         fake_client = MagicMock()
 
         with (
+            patch("agent.auxiliary_client.pool_for_aux_provider", return_value=MagicMock()),
             patch("agent.auxiliary_client._peek_pool_entry", return_value=api_key_entry),
             patch(
                 "agent.auxiliary_client.resolve_provider_client",
