@@ -13,7 +13,7 @@ REASONING = "💭 **Reasoning:**\n```\n**Planning the reply**\n```\n\n"
 
 def _remainder(streamed, text):
     mixin = GatewayReplyMixin()
-    mixin._streamed, mixin._segments = {"a": streamed}, {}
+    mixin._streamed, mixin._segments, mixin._cut = {"a": streamed}, {}, {}
     return mixin._final_remainder("a", {"text": text, "outcome": "completed"})
 
 
