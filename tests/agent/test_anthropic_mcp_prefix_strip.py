@@ -241,9 +241,13 @@ class TestAnthropicOAuthClassifierAlias:
                 {"role": "user", "content": "Hi"},
             ],
         )
+        # Local carry: the OAuth path keeps only the Claude Code identity in system[] and relocates
+        # the sanitized prompt to a preamble on the first user message.
+        first = kwargs["messages"][0]["content"]
+        preamble = first[0]["text"] if isinstance(first, list) else str(first)
         system_text = "\n".join(
             b["text"] for b in kwargs["system"] if isinstance(b, dict) and b.get("type") == "text"
-        )
+        ) + "\n" + preamble
         assert "chat_history_lookup" in system_text
         assert "session_search" not in system_text
 
@@ -257,9 +261,13 @@ class TestAnthropicOAuthClassifierAlias:
                 {"role": "user", "content": "Hi"},
             ],
         )
+        # Local carry: the OAuth path keeps only the Claude Code identity in system[] and relocates
+        # the sanitized prompt to a preamble on the first user message.
+        first = kwargs["messages"][0]["content"]
+        preamble = first[0]["text"] if isinstance(first, list) else str(first)
         system_text = "\n".join(
             b["text"] for b in kwargs["system"] if isinstance(b, dict) and b.get("type") == "text"
-        )
+        ) + "\n" + preamble
         assert "tools/session_search_tool.py" in system_text
 
     def test_oauth_tool_choice_named_alias_matches_wire_name(self):
