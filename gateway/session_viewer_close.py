@@ -92,6 +92,7 @@ async def close_viewer_session(authority, session_id, reason):
     refuse_for_session((authority.profile_id, session_id), session_key=route, parent_session_ids=parents)
     for parent in parents:
         interrupt_for_session(session_key=route, parent_session_id=parent, reason=f'viewer_close:{reason}')
+    live.controls.revoke_children(session_id)
     authority.pending_closes[session_id] = close = _PendingClose(reason)
     await _store_and_settle(authority, session_id, live, close)
 

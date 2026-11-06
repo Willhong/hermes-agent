@@ -22,6 +22,7 @@ def _ctx(name: str, default: str | None = "") -> contextvars.ContextVar:
 # Per-thread/per-task gateway session identity: gateway runs agent turns concurrently in executor threads, so a
 # process-global env var is racy (the env fallback stays for legacy single-threaded callers).
 _approval_session_key: contextvars.ContextVar[str] = _ctx("approval_session_key")
+_approval_transport_route: contextvars.ContextVar[str] = _ctx("approval_transport_route")
 _approval_turn_id: contextvars.ContextVar[str] = _ctx("approval_turn_id")
 _approval_tool_call_id: contextvars.ContextVar[str] = _ctx("approval_tool_call_id")
 # Hermes session id (observability identity, distinct from the gateway routing session_key), forwarded to approval
@@ -138,6 +139,24 @@ def reset_current_observability_context(tokens: _Tokens) -> None:
     _approval_session_id.reset(session_token)
     _approval_tool_call_id.reset(tool_token)
     _approval_turn_id.reset(turn_token)
+
+
+def set_current_approval_route(route: str) -> contextvars.Token[str]:
+    """Override only the approval waiter/notifier route, never execution ownership."""
+    return _approval_transport_route.set(route)
+
+
+def reset_current_approval_route(token: contextvars.Token[str]) -> None:
+    _approval_transport_route.reset(token)
+
+
+def has_current_approval_route() -> bool:
+    return bool(_approval_transport_route.get())
+
+
+def get_current_approval_route(session_key: str | None = None) -> str:
+    """Private child transport route, else the caller's canonical session key."""
+    return _approval_transport_route.get() or (get_current_session_key() if session_key is None else session_key)
 
 
 def get_current_session_key(default: str = "default") -> str:

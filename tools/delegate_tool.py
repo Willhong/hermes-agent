@@ -399,7 +399,11 @@ def _run_single_child(
     # Set when a timed-out Future still owns the child: closing it from this
     # thread before the worker settles races the conversation's finally path.
     _child_close_deferred = False
+    from contextlib import ExitStack
+    from tools.approval_child import child_approval_scope
+    approval_scope = ExitStack()
     try:
+        approval_scope.enter_context(child_approval_scope(child, parent_agent, _subagent_id))
         heartbeat.start()
         _safe_progress(child_progress_cb, "subagent.start", preview=goal)
         run.seed_workspace()
@@ -430,7 +434,10 @@ def _run_single_child(
             preview=str(exc), summary=str(exc), status="failed",
         )
     finally:
-        run.cleanup(heartbeat=heartbeat, child_pool=child_pool, leased_cred_id=leased_cred_id, close_deferred=_child_close_deferred)
+        try:
+            approval_scope.close()
+        finally:
+            run.cleanup(heartbeat=heartbeat, child_pool=child_pool, leased_cred_id=leased_cred_id, close_deferred=_child_close_deferred)
 
 
 def _credential_overrides(creds: dict[str, Any], routing_cfg: dict[str, Any]) -> dict[str, Any]:

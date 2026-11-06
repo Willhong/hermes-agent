@@ -426,10 +426,13 @@ async def stop_processes(connection, ref, params):
 def _interrupt_delegations(authority, ref):
     """Main's ``/stop`` also interrupted the background (async) delegations; here only the ones this
     session dispatched (its route or its durable id), never another chat's."""
+    live = authority.sessions[ref.session_id]
+    # The explicit /stop ends this session's background children, so their approval routes go too.
+    live.controls.revoke_children(ref.session_id)
     module = sys.modules.get('tools.async_delegation')
     if module is None:
         return 0
-    return module.interrupt_for_session(session_key=authority.sessions[ref.session_id].route,
+    return module.interrupt_for_session(session_key=live.route,
                                         parent_session_id=physical_target(authority, ref), reason='/stop')
 
 

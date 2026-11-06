@@ -61,7 +61,11 @@ def _poll_event(event: threading.Event, session_key: str, *, interrupt_log: str,
     withdrawn prompt without inventing a user refusal."""
     deadline = time.monotonic() + max(_ctx._get_approval_timeout() if timeout_s is None else timeout_s, 0)
     heartbeat = activity_heartbeat("waiting for user approval")
-    with human_wait_window(session_key):
+    # Queue identity is private to the child; deadline accounting remains on the
+    # execution session, just like the tool executor's baseline/read side.
+    wait_key = (_ctx.get_current_session_key()
+                if _ctx.has_current_approval_route() else session_key)
+    with human_wait_window(wait_key):
         while True:
             # The poll loop below is verifiably blocked on a human answer (the user tapping approve/deny on
             # the gateway surface), bounded by the approval timeout. Record it as human-wait time so the
@@ -151,6 +155,8 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
     the leader's ``session``/``always``/``deny``/timeout; a ``once`` covers only
     the leader, so the followers fall through to ONE fresh prompt they coalesce on."""
     from tools import approval as _approval
+    owner_key = _ctx.get_current_session_key() if _ctx.has_current_approval_route() else session_key
+    session_key = _ctx.get_current_approval_route(session_key)
     from agent.terminal_approval_batch import approval_published, preparing_terminal_approval, register_prepared_approval
 
     primary_key = approval_data.get("pattern_key", "")
@@ -161,7 +167,7 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
         "description": approval_data.get("description", ""),
         "pattern_key": primary_key,
         "pattern_keys": list(approval_data.get("pattern_keys", [primary_key])),
-        "session_key": session_key, "surface": surface,
+        "session_key": owner_key, "surface": surface,
     }
     keys = list(approval_data.get("pattern_keys") or [])
     entry = _ApprovalEntry(approval_data)
@@ -231,7 +237,7 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
         return choice
 
     from tools.human_input_hooks import human_input_request
-    with human_input_request("approval", prompt=payload["command"], session_key=session_key) as human:
+    with human_input_request("approval", prompt=payload["command"], session_key=owner_key) as human:
         # Plugins hear about the request before the gateway does (real-time observers).
         _ctx._fire_approval_hook("pre_approval_request", **payload)
         # Bridges sync agent thread → async gateway.

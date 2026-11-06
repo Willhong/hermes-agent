@@ -404,6 +404,8 @@ async def _retire_profile_authority(authority, timeout=None):
     from gateway.session_runtime_workers import join_authority_work, stop_authority_work
     timeout = TURN_SETTLE_SECONDS if timeout is None else timeout
     authority.retiring = True
+    for session_id, live in authority.sessions.items():
+        live.controls.revoke_children(session_id)
     if getattr(authority.runner, 'session_ticket_store', None) is not None:
         _publish_served_set(authority.runner)  # discovery and tickets stop naming it now
     stop_authority_work(authority)

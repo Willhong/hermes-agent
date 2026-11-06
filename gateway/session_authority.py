@@ -1068,9 +1068,10 @@ class SessionAuthority:
                 raise RuntimeStoreError("permission_denied")
             if type(generation) is not int:
                 raise RuntimeStoreError("stale_generation")
-            self.check_approval_generation(ref.session_id, generation)
             if not isinstance(prompt_id, str) or not prompt_id:
                 raise RuntimeStoreError("invalid_params")
+            if not live.controls.child_prompt_valid(prompt_id, generation):
+                self.check_approval_generation(ref.session_id, generation)
             return live.controls.respond(ref.session_id, generation, prompt_id, response, kind=kind)
 
     async def _claim_next(self, ref, live):

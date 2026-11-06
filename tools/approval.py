@@ -596,7 +596,7 @@ def _user_approved(session_key: str, description: str) -> dict:
 
 def _gateway_notify_cb(session_key: str):
     with _lock:
-        return _gateway_notify_cbs.get(session_key)
+        return _gateway_notify_cbs.get(approval_context.get_current_approval_route(session_key))
 
 
 def _pending_result(spec, session_key: str, *, command: str, description: str,
