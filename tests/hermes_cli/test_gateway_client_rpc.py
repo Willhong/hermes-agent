@@ -32,6 +32,27 @@ class _Socket:
 
 
 @pytest.mark.asyncio
+async def test_rpc_timeout_names_the_request_without_exposing_its_parameters():
+    sent = []
+
+    def reply(req):
+        sent.append(req)
+        if req['method'] == 'ping':
+            return {'id': req['id'], 'result': {'pong': True}}
+
+    async with GatewayClient(_Socket(reply)) as client:
+        with pytest.raises(GatewayClientError, match='session.resume.*timed out after 0s') as timed_out:
+            await client.rpc('session.resume', session_id='private-session', api_key='private-key', _timeout=0)
+        message = str(timed_out.value)
+        assert 'elapsed' in message and 'outcome is unknown' in message
+        assert 'private-session' not in message and 'private-key' not in message
+        assert isinstance(timed_out.value.__cause__, TimeoutError)
+        assert client.pending == {}
+        assert await client.rpc('ping') == {'pong': True}
+    assert all('_timeout' not in req['params'] for req in sent)
+
+
+@pytest.mark.asyncio
 async def test_rpc_error_keeps_numeric_code_and_bounded_data():
     errors = {
         'session.mutate': {'code': 4001, 'message': 'invalid_params', 'data': {
