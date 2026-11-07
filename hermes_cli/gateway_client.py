@@ -235,7 +235,15 @@ class GatewayClient:
                 # The frame may have left before the socket died: the same unknown outcome as a lost answer.
                 raise GatewayClientError(DISCONNECTED) from exc
             budget = DEFAULT_RPC_TIMEOUT if _timeout is None else _timeout
-            return await asyncio.wait_for(future, None if budget == float("inf") else budget)
+            started = time.monotonic()
+            try:
+                return await asyncio.wait_for(future, None if budget == float("inf") else budget)
+            except TimeoutError as exc:
+                elapsed = time.monotonic() - started
+                raise GatewayClientError(
+                    f"Gateway RPC {method} timed out after {budget:g}s (elapsed {elapsed:.1f}s); "
+                    "request outcome is unknown. Reconnect to check before retrying."
+                ) from exc
         finally:
             self.pending.pop(rid, None)
             if future.done() and not future.cancelled():
