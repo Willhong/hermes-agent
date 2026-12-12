@@ -122,6 +122,9 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         # Session -> the owner's latest usage dict (``session.usage`` / ``session.stats``).
         self._usage = {}
         self._background = set()
+        # Session -> editor MCP servers an attach could not re-bind because another surface's turn was
+        # running (``_resume``); ``_await_rebind`` applies them before this editor's next submit.
+        self._deferred_rebind = {}
 
     def on_connect(self, conn):
         self._conn = conn
@@ -376,7 +379,16 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
                 raise
             # The editor's MCP config changed: the owner re-binds the session's servers (control
             # capability, idle only), as the workspace move above, instead of refusing the thread.
-            await self._rebind_editor_mcp(client, session_id, resume_params['editor'])
+            try:
+                await self._rebind_editor_mcp(client, session_id, resume_params['editor'])
+            except GatewayClientError as busy:
+                if str(busy) != "session_busy":
+                    raise
+                # A turn this editor never started is running (a background-process notice admitted
+                # while no editor was attached, e.g. right after a Stop). Refusing the attach hid that
+                # turn and refused every prompt until it ended; attach without the new servers instead,
+                # so its live events reach this editor, and re-bind before this editor's next submit.
+                self._deferred_rebind[session_id] = resume_params.pop('editor')
             snapshot = await client.rpc("session.resume", session_id=session_id, **resume_params)
         await self._adopt(session_id, snapshot)
         if 'editor' in resume_params:
@@ -412,6 +424,38 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         self._unacked.pop(session_id, None)
         await self._mutations.apply(client, session_id, 'editor_mcp', editor)
         self._mutations.acknowledge(session_id, 'editor_mcp', editor)
+
+    async def _await_rebind(self, session_id):
+        """Apply the editor MCP re-bind an attach deferred (``_resume``) before this editor submits, so its
+        turn runs on the servers it attached with, never on a previous editor's dead ones. Another surface's
+        turn holds the session until it ends on its own, so this waits it out. True when the editor
+        cancelled meanwhile (nothing was submitted)."""
+        editor = self._deferred_rebind[session_id]
+        self._submitting.add(session_id)  # a Stop while waiting cancels this still-unsent prompt
+        try:
+            while True:
+                client = await self._client()
+                try:
+                    await self._rebind_editor_mcp(client, session_id, editor)
+                    break
+                except GatewayClientError as exc:
+                    if str(exc) != "session_busy":
+                        raise
+                if session_id in self._pending_cancels:
+                    break
+                await asyncio.sleep(1)
+            if session_id not in self._pending_cancels:
+                await self._adopt(session_id, await client.rpc("session.resume", session_id=session_id, editor=editor))
+                self._editor_mcp[session_id] = editor
+                self._deferred_rebind.pop(session_id, None)
+        except BaseException:
+            self._pending_cancels.discard(session_id)
+            raise
+        finally:
+            self._submitting.discard(session_id)
+        cancelled = session_id in self._pending_cancels
+        self._pending_cancels.discard(session_id)
+        return cancelled
 
     async def load_session(self, cwd, session_id, mcp_servers=None, **kwargs):
         return LoadSessionResponse(**await self._resume(cwd, session_id, mcp_servers))
@@ -665,6 +709,8 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
             content = _content_blocks_to_openai_user_content(prompt)
             if not isinstance(content, str) or _slash_command(content) != 'discard':
                 raise GatewayClientError(self._unknown_recovery(session_id, submitted=False))
+        if session_id in self._deferred_rebind and await self._await_rebind(session_id):
+            return PromptResponse(stop_reason='cancelled')
         prepared = await self._prepare_submit(session_id, prompt)
         if prepared is None:
             return PromptResponse(stop_reason='cancelled')
