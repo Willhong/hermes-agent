@@ -285,9 +285,8 @@ def get_skill_index_mode(platform: str | None = None) -> str:
     ``skills.index_mode``. Unknown values fail safe to ``full`` so a typo
     never silently removes descriptions from the model's discovery surface.
     """
-    parsed = _load_raw_config()
-    skills_cfg = parsed.get("skills") if isinstance(parsed, dict) else None
-    if not isinstance(skills_cfg, dict):
+    skills_cfg = _skills_cfg()
+    if skills_cfg is None:
         return "full"
 
     from gateway.session_context import get_session_env
