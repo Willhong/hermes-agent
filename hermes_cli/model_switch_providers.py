@@ -588,6 +588,23 @@ def _discover_flag(entry: dict):
     return discover
 
 
+def _live_catalog_mode(entry: dict) -> bool:
+    return entry.get("model_catalog_mode") == "live" and bool(_discover_flag(entry))
+
+
+def _probe_live_catalog(api_key: Any, url: str, *, headers: dict | None, api_mode: str | None) -> list[str]:
+    """Treat /models as availability: never reuse or persist an old listing."""
+    from hermes_cli.models import fetch_api_models
+
+    try:
+        return fetch_api_models(
+            materialize_probe_api_key(api_key), url, headers=headers, api_mode=api_mode,
+            use_negative_cache=False,
+        ) or []
+    except Exception:  # health: allow BLE001 -- an unavailable custom catalog must not break other providers
+        return []
+
+
 def _display_prefix(name: str) -> str:
     """Text before the per-model separator Hermes's own writer uses ("—" / " - ")."""
     return next((name.split(sep)[0].strip() for sep in ("—", " - ") if sep in name), name)
@@ -775,12 +792,14 @@ class _PickerBuild:
 
     def add_endpoint_row(
         self, slug: str, name: str, api_url: str, models: list, is_current: bool, native_catalog_empty: bool,
-        *, source: str = "user-config", shown: list | None = None) -> None:
+        *, source: str = "user-config", shown: list | None = None, live_catalog: bool = False) -> None:
         """Append a user-defined endpoint row (sections 3, 3b, 4)."""
         self.results.append({
             "slug": slug, "name": name, "is_current": is_current, "is_user_defined": True,
             "models": models if shown is None else shown, "total_models": len(models), "source": source,
             "api_url": api_url, "native_catalog_empty": native_catalog_empty})
+        if live_catalog:
+            self.results[-1]["live_catalog"] = True
         self.seen_slugs.add(slug.lower())
 
     def record_section3_pair(self, name: str, url_norm: str) -> bool:
@@ -803,12 +822,16 @@ class _PickerBuild:
     def discover_endpoint(
         self, api_key: Any, api_url: str, native_provider: str, has_explicit_models: bool, *,
         headers: dict | None, api_mode: str | None, discovery_allowed: bool, is_current: bool,
+        live_only: bool = False,
     ) -> tuple[list | None, bool, bool]:
         """Probe policy shared by sections 3 and 4 (returns ``(models, native_empty, probed)``):
         with an api_key live /models is the source of truth (replaces the partial ``models:``
         subset); without one, an allowlist-shaped ``models:`` narrows a public endpoint and skips
         the probe. A dict-shaped ``models:`` is metadata, so still probe; pin with
         ``discover_models: false``."""
+        if live_only:
+            models = _probe_live_catalog(api_key, api_url, headers=headers, api_mode=api_mode) if discovery_allowed else []
+            return models, False, True
         probe_live = (
             discovery_allowed and (bool(api_key) or not has_explicit_models)
             and self.can_probe_custom(row_is_current=is_current))
@@ -1005,7 +1028,8 @@ def _lap_user_provider_rows(b: _PickerBuild, user_providers: dict) -> None:
         api_url = _entry_base_url(ep_cfg, ("base_url", "api", "url"))
         inline_api_key, key_env, cred_identity = _entry_credentials(ep_cfg, "key_env", "api_key_env")
         headers = _extra_headers_from_config(ep_cfg)
-        group_key = (_norm_url(api_url), cred_identity, _entry_api_mode(ep_cfg), tuple(sorted(headers.items())))
+        live_only = _live_catalog_mode(ep_cfg)
+        group_key = (_norm_url(api_url), cred_identity, _entry_api_mode(ep_cfg), tuple(sorted(headers.items())), live_only)
 
         if group_key not in ep_groups:
             # slug = first ep_name encountered; probe key from the first member (inline api_key,
@@ -1014,7 +1038,8 @@ def _lap_user_provider_rows(b: _PickerBuild, user_providers: dict) -> None:
                 "slug": ep_name, "name": _group_display_name(display_name), "api_url": api_url, "models": [],
                 "has_explicit_models": False,
                 "api_key": inline_api_key or _scoped_key_env(key_env),
-                "headers": headers, "api_mode": ep_cfg.get("api_mode"),
+                "headers": headers, "api_mode": _entry_api_mode(ep_cfg) if live_only else ep_cfg.get("api_mode"),
+                "live_only": live_only,
                 "discovery_allowed": bool(api_url) and _discover_flag(ep_cfg), "raw_names": [], "aliases": set()}
         grp = ep_groups[group_key]
         # ``default_model`` is the legacy key; ``model`` matches custom_providers.
@@ -1036,11 +1061,13 @@ def _lap_user_provider_rows(b: _PickerBuild, user_providers: dict) -> None:
             grp["api_key"], api_url,
             ep_name if str(ep_name).strip().lower() in {"ollama", "custom:ollama"} else "custom",
             grp["has_explicit_models"], headers=grp["headers"] or None, api_mode=grp["api_mode"],
-            discovery_allowed=grp["discovery_allowed"], is_current=is_current)
+            discovery_allowed=grp["discovery_allowed"], is_current=is_current, live_only=grp["live_only"])
         if discovered is not None:
             models_list = discovered
 
-        b.add_endpoint_row(ep_name, display_name, api_url, models_list, is_current, native_catalog_empty)
+        b.add_endpoint_row(
+            ep_name, display_name, api_url, models_list, is_current, native_catalog_empty, live_catalog=grp["live_only"],
+        )
         b.seen_slugs.update(ep_aliases)
         # Record every raw member name so section 4 can match per-model custom_providers rows
         # even though the group label was collapsed.
@@ -1129,12 +1156,13 @@ def _lap_custom_provider_rows(b: _PickerBuild, custom_providers: list) -> None:
         entry_extra_headers = _extra_headers_from_config(entry)
         prefix = _display_prefix(raw_name)
         provider_key = str(entry.get("provider_key") or "").strip()
-        group_key = (api_url, cred_identity, api_mode, tuple(sorted(entry_extra_headers.items())), prefix.lower())
+        live_only = _live_catalog_mode(entry)
+        group_key = (api_url, cred_identity, api_mode, tuple(sorted(entry_extra_headers.items())), prefix.lower(), live_only)
         display_name = prefix or raw_name
         grp = groups.setdefault(group_key, {
             "slug": custom_provider_slug(display_name, provider_key), "name": display_name,
             "api_url": api_url, "api_key": "", "credential_identity": cred_identity, "models": [], "has_explicit_models": False,
-            "discover_models": True, "api_mode": api_mode, "extra_headers": entry_extra_headers,
+            "discover_models": True, "api_mode": api_mode, "extra_headers": entry_extra_headers, "live_only": live_only,
             "aliases": set()})
         grp["api_key"] = grp["api_key"] or api_key  # first member with a key wins
         grp["discover_models"] = grp["discover_models"] and discover  # one opt-out pins the whole row
@@ -1172,19 +1200,21 @@ def _lap_custom_provider_rows(b: _PickerBuild, custom_providers: list) -> None:
         discovered, native_catalog_empty, probe_live = b.discover_endpoint(
             api_key, api_url,
             "ollama" if "ollama" in {str(slug).strip().lower(), str(grp.get("name") or "").strip().lower()} else "custom",
-            bool(grp.get("has_explicit_models")), headers=grp.get("extra_headers") or None,
-            api_mode=grp.get("api_mode"), discovery_allowed=bool(api_url) and grp.get("discover_models", True),
-            is_current=is_current)
+            bool(grp.get("has_explicit_models")), headers=grp.get("extra_headers") or None, api_mode=grp.get("api_mode"),
+            discovery_allowed=bool(api_url) and grp.get("discover_models", True),
+            is_current=is_current, live_only=grp["live_only"])
         if discovered is not None:
             grp["models"] = discovered
-            if probe_live:  # a successful live probe persists the catalog for no-probe surfaces
+            if probe_live and not grp["live_only"]:  # persist only cacheable catalogs for no-probe surfaces
                 try:
                     _save_discovered_models_to_config(
                         api_url, discovered, api_mode=grp.get("api_mode"), headers=grp.get("extra_headers") or None,
                         credential_identity=grp["credential_identity"])
                 except Exception:
                     pass
-        b.add_endpoint_row(slug, grp["name"], grp["api_url"], grp["models"], is_current, native_catalog_empty)
+        b.add_endpoint_row(
+            slug, grp["name"], api_url, grp["models"], is_current, native_catalog_empty, live_catalog=grp["live_only"],
+        )
         section4_slugs.add(slug.lower())
 
 
@@ -1340,7 +1370,7 @@ def _finalize_picker_rows(results: list, user_providers, current_model: str) -> 
     # provider's row.
     if current_model:
         for row in results:
-            if not row.get("is_current") or row.get("native_catalog_empty"):
+            if not row.get("is_current") or row.get("native_catalog_empty") or row.get("live_catalog"):
                 continue
             models = row.get("models") or []
             if current_model not in models:

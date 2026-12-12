@@ -916,6 +916,7 @@ def _named_custom_provider_map(cfg) -> dict[str, dict[str, str]]:
             "models_discovered": entry.get("models_discovered", False),
             "extra_headers": entry.get("extra_headers", {}),
             "discover_models": entry.get("discover_models", True),
+            "model_catalog_mode": entry.get("model_catalog_mode", ""),
             "api_mode": entry.get("api_mode", ""),
             "provider_key": provider_key,
             "api_key_ref": _lookup_ref(raw_api_key_refs, name, provider_key, model),

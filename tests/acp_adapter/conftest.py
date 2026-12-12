@@ -29,8 +29,10 @@ from tests.fixtures.child_env import hermes_child_env
 
 
 @pytest.fixture(autouse=True)
-def _offline_model_inventory(monkeypatch):
+def _offline_model_inventory(monkeypatch, request):
     """Stub the shared model inventory so ACP tests never hit the network."""
+    if request.node.get_closest_marker("real_model_inventory"):
+        return
     from hermes_cli import inventory
 
     class _StubPickerContext:

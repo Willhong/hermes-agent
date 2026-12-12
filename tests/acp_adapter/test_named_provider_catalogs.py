@@ -74,6 +74,49 @@ def _cfg(providers=None, custom_providers=None):
 
 class TestNamedCustomProviderCatalogs:
 
+    @pytest.mark.real_model_inventory
+    def test_live_only_catalog_reprobes_and_never_injects_the_disabled_current_model(self, monkeypatch):
+        from acp_adapter.model_catalog import build_model_state
+        from hermes_cli.inventory import build_models_payload, load_picker_context
+
+        base = "http://127.0.0.1:8765/v1"
+        cfg = _cfg(providers={"relay": {
+            "name": "Relay",
+            "base_url": base,
+            "key_cmd": "printf private-token",
+            "default_model": "disabled",
+            "models": {"disabled": {"context_length": 32768}},
+            "model_catalog_mode": "live",
+        }})
+        monkeypatch.setattr("hermes_cli.config.load_config", lambda: cfg)
+        monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
+        monkeypatch.setattr("hermes_cli.models.get_curated_nous_model_ids", list)
+        monkeypatch.setattr("hermes_cli.models.fetch_ollama_cloud_models", lambda **_: [])
+
+        replies = iter([["enabled-a"], ["enabled-b"], [], None, ["enabled-c"]])
+        requests = []
+
+        def fetch(key, url, **kwargs):
+            requests.append((key, url))
+            return next(replies)
+
+        monkeypatch.setattr("agent.command_token_source.CommandTokenSource.__call__", lambda self: "test-token")
+        monkeypatch.setattr("hermes_cli.models.fetch_api_models", fetch)
+        ctx = load_picker_context().with_overrides(
+            current_provider="custom:relay", current_model="disabled", current_base_url=base,
+        )
+        payload = build_models_payload(ctx, probe_custom_providers=False, non_blocking_catalogs=True)
+        rows = {row["slug"]: row["models"] for row in payload["providers"]}
+        assert rows.get("relay", rows.get("custom:relay")) == ["enabled-a"], rows
+        for enabled in (["enabled-b"], [], [], ["enabled-c"]):
+            state = build_model_state("disabled", "custom:relay", base)
+            assert state is not None
+            assert [m.model_id for m in state.available_models if m.model_id.startswith("custom:relay:")] == [
+                f"custom:relay:{model}" for model in enabled
+            ]
+            assert state.current_model_id == ""
+        assert requests == [("test-token", base)] * 5
+
     def test_live_discovery_extends_declared_models(self, monkeypatch):
         monkeypatch.setenv("SOME_KEY", "k")
         cfg = _cfg(

@@ -415,6 +415,22 @@ class TestProbeApiModelsNegativeCache:
         assert calls == []  # /v1 + root share one host:port entry
         assert r2["probed_url"] == "https://blackhole.invalid/v1/models"
 
+    def test_live_catalog_reprobes_after_timeout_with_full_budget(self, monkeypatch):
+        import hermes_cli.models as mod
+        from hermes_cli.model_switch_providers import _probe_live_catalog
+
+        base = "https://blackhole.invalid/v1"
+        monkeypatch.setattr(mod, "_get_json", lambda *a, **kw: self._fail(*a, **kw))
+        assert _probe_live_catalog("", base, headers=None, api_mode=None) == []
+
+        def recovered(url, *, timeout, **kwargs):
+            assert url == base + "/models"
+            assert timeout == 5.0
+            return {"data": [{"id": "ready"}]}
+
+        monkeypatch.setattr(mod, "_get_json", recovered)
+        assert _probe_live_catalog("", base, headers=None, api_mode=None) == ["ready"]
+
     def test_http_error_from_a_reachable_host_is_not_cached_as_unreachable(self, monkeypatch):
         import urllib.error
 

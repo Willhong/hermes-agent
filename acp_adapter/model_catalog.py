@@ -28,7 +28,7 @@ def _named_custom_provider_catalogs() -> list[tuple[str, str, list[tuple[str, st
         from hermes_cli.config import (get_compatible_custom_providers, is_provider_enabled, load_config)
         from hermes_cli.model_switch import _declared_model_ids, _entry_models_discovered, _models_config_is_allowlist
         from hermes_cli.model_switch_providers import _NativePickerModelList, _fetch_picker_live_models
-        from hermes_cli.model_switch_providers import _discover_flag
+        from hermes_cli.model_switch_providers import _discover_flag, _live_catalog_mode
         from hermes_cli.models_local import should_use_ollama_native_catalog
         from hermes_cli.providers import custom_provider_slug
     except ImportError:
@@ -52,7 +52,7 @@ def _named_custom_provider_catalogs() -> list[tuple[str, str, list[tuple[str, st
     def _entry_catalog(entry: dict) -> tuple[str, str, list[tuple[str, str]]] | None:
         field = lambda key: str(entry.get(key) or "").strip()
         provider_key, name, base_url = field("provider_key"), field("name"), field("base_url")
-        if provider_key.lower() in disabled_keys or not name or not base_url:
+        if provider_key.lower() in disabled_keys or not name or not base_url or _live_catalog_mode(entry):
             return None
         slug = custom_provider_slug(name, provider_key)
 
@@ -276,6 +276,16 @@ def build_model_state(model: str, provider: str, base_url: str) -> SessionModelS
     # (``providers.openrouter:`` → proxy) must leave the canonical row — and a session that
     # runs on the canonical endpoint — alone, or picking "current" re-routes to the proxy.
     all_rows = payload.get("providers") or []
+    # The shared inventory already fetched opt-in live catalogs; don't fetch or merge them again.
+    from hermes_cli.providers import custom_provider_slug
+
+    live_rows = {
+        custom_provider_slug(row["slug"]): row for row in all_rows if row.get("live_catalog")
+    }
+    named_catalogs += [
+        (slug, row["name"], [(mid, "") for mid in row["models"]]) for slug, row in live_rows.items()
+    ]
+    named_slugs.update(live_rows)
     canonical_current = any(
         not r.get("is_user_defined") and _semantic_provider(str(r.get("slug") or ""), normalize_provider)
         == _semantic_provider(current_choice_provider, normalize_provider)
@@ -288,8 +298,11 @@ def build_model_state(model: str, provider: str, base_url: str) -> SessionModelS
             inventory_rows.append(row)
             continue
         row_base = str(row.get("api_url") or "").strip().rstrip("/").lower()
-        if slug.removeprefix("custom:") == current_choice_provider and (current_base == row_base or not canonical_current):
-            current_choice_provider = f"custom:{current_choice_provider}"
+        if (
+            slug.removeprefix("custom:") == current_choice_provider
+            and (current_base == row_base or not canonical_current)
+        ) or (row.get("live_catalog") and current_choice_provider == "custom" and current_base == row_base):
+            current_choice_provider = custom_provider_slug(slug)
 
     cat = _ModelCatalog(
         normalize_provider=normalize_provider, current_model=model,
@@ -308,10 +321,13 @@ def build_model_state(model: str, provider: str, base_url: str) -> SessionModelS
     if cat.empty_authoritative:
         available_models = [m for m in available_models if not empty_applies(_choice_provider(m.model_id))]
 
-    current_is_empty = empty_applies(cat.current_choice_provider)
-    if current_is_empty:
+    current_live_row = live_rows.get(cat.current_choice_provider)
+    current_is_unavailable = empty_applies(cat.current_choice_provider) or (
+        current_live_row is not None and model not in current_live_row["models"]
+    )
+    if current_is_unavailable:
         available_models = [m for m in available_models if " • current" not in str(m.description or "")]
-    current_model_id = "" if current_is_empty else encode_model_choice(cat.current_choice_provider, model)
+    current_model_id = "" if current_is_unavailable else encode_model_choice(cat.current_choice_provider, model)
     requires_discovery = cat.current_choice_provider == "openai-codex" and codex_model_requires_account_discovery(model)
     if current_model_id and not requires_discovery and current_model_id not in {item.model_id for item in available_models}:
         provider_name = provider_label(normalized_provider)
@@ -320,11 +336,11 @@ def build_model_state(model: str, provider: str, base_url: str) -> SessionModelS
             description=f"Provider: {provider_name} • current",
         ))
 
-    if not available_models and current_is_empty:
+    if not available_models and current_is_unavailable:
         return SessionModelState(available_models=[], current_model_id="")
     if available_models or (current_model_id and requires_discovery):
         return SessionModelState(
             available_models=available_models,
-            current_model_id=current_model_id if current_model_id or current_is_empty else available_models[0].model_id,
+            current_model_id=current_model_id if current_model_id or current_is_unavailable else available_models[0].model_id,
         )
     return None

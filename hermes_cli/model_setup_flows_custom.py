@@ -371,6 +371,7 @@ def _model_flow_named_custom(config, provider_info):
     from hermes_cli.config import load_config, save_config
     from hermes_cli.route_identity import drop_credentials_of_other_route
     from hermes_cli.model_switch import _entry_models_discovered, _models_config_is_allowlist
+    from hermes_cli.model_switch_providers import _discover_flag, _entry_credentials, _live_catalog_mode, _probe_live_catalog
     name = provider_info["name"]
     base_url = provider_info["base_url"]
     api_mode = provider_info.get("api_mode", "")
@@ -392,9 +393,8 @@ def _model_flow_named_custom(config, provider_info):
     # subset their plan serves. Same semantics as the slash-command picker.
     # This lets operators restrict the picker to the subset their plan actually serves instead of the
     # endpoint's full catalog (#18726: Baidu Qianfan returns 100+ models for a 2-3 model plan).
-    discover = provider_info.get("discover_models", True)
-    if isinstance(discover, str):
-        discover = discover.lower() not in {"false", "no", "0"}
+    discover = _discover_flag(provider_info)
+    live_only = _live_catalog_mode(provider_info)
     cfg_models = provider_info.get("models", {})
     explicit_catalog = _models_config_is_allowlist(cfg_models, _entry_models_discovered(provider_info))
     configured_models = _configured_model_ids(cfg_models)
@@ -405,7 +405,16 @@ def _model_flow_named_custom(config, provider_info):
     print()
 
     native_catalog_empty = False
-    if not discover:
+    if live_only:
+        print("Fetching available models...")
+        models = _probe_live_catalog(
+            _entry_credentials(provider_info, "key_env")[0] or api_key, base_url,
+            headers=provider_info.get("extra_headers") or None, api_mode=api_mode,
+        )
+        if not models:
+            print("No selectable models returned by the endpoint.")
+            return
+    elif not discover:
         # Never probe. The active model is a usable sole choice, not a catalog.
         models = configured_models or ([saved_model] if saved_model else [])
         print(f"Using configured models (discover_models: false): {len(models)}")

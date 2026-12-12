@@ -123,7 +123,7 @@ _KNOWN_PROVIDER_KEYS = {
     "api_mode", "transport", "model", "default_model", "models", "models_discovered",
     "context_length", "rate_limit_delay", "request_timeout_seconds", "stale_timeout_seconds",
     "discover_models", "extra_body", "extra_headers", "capabilities", "ssl_ca_cert", "ssl_verify",
-    "catalog_provider", "session_affinity_header",
+    "catalog_provider", "session_affinity_header", "model_catalog_mode",
     "gemini_api"}  # read by the gemini provider plugin (which Gemini API a model's calls use)
 
 
@@ -256,6 +256,8 @@ def _normalize_custom_provider_entry(
     _put("models", models_dict)
     if entry.get("models_discovered") is True or discovered:
         normalized["models_discovered"] = True
+    if entry.get("model_catalog_mode") == "live":
+        normalized["model_catalog_mode"] = "live"
 
     capabilities = entry.get("capabilities")
     if isinstance(capabilities, dict):
@@ -296,7 +298,7 @@ def _custom_provider_entry_to_provider_config(
 
     provider_entry: dict[str, Any] = {"api": normalized["base_url"]}
     for field in (
-        "name", "api_key", "key_env", "key_cmd", "models", "models_discovered", "context_length",
+        "name", "api_key", "key_env", "key_cmd", "models", "models_discovered", "model_catalog_mode", "context_length",
         "rate_limit_delay", "discover_models", "extra_body", "extra_headers",
         "session_affinity_header", "ssl_ca_cert", "ssl_verify", "catalog_provider"):
         if field in normalized:

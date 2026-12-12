@@ -2297,6 +2297,7 @@ def _probe_result(
 def probe_api_models(
     api_key: Optional[str], base_url: Optional[str], timeout: float = 5.0,
     api_mode: Optional[str] = None, request_headers: Optional[dict[str, str]] = None,
+    *, use_negative_cache: bool = True,
 ) -> dict[str, Any]:
     """Probe a ``/models`` endpoint with light URL heuristics (``base`` then ``base±/v1``).
     ``anthropic_messages`` mode sends ``x-api-key`` + ``anthropic-version`` instead of a bearer; the
@@ -2317,7 +2318,7 @@ def probe_api_models(
         candidates.append((alternate_base, True))
 
     tried: list[str] = []
-    _neg_key = _probe_neg_key(normalized)
+    _neg_key = _probe_neg_key(normalized) if use_negative_cache else None
     if _neg_key is not None:
         _neg_seen = _probe_neg_cache.get(_neg_key)
         if _neg_seen is not None and (time.monotonic() - _neg_seen) < _PROBE_NEG_TTL:
@@ -2515,9 +2516,13 @@ def _fetch_ai_gateway_models(timeout: float = 5.0) -> Optional[list[str]]:
 def fetch_api_models(
     api_key: Optional[str], base_url: Optional[str], timeout: float = 5.0,
     api_mode: Optional[str] = None, headers: Optional[dict[str, str]] = None,
+    *, use_negative_cache: bool = True,
 ) -> Optional[list[str]]:
     """Fetch the list of available model IDs from the provider's ``/models`` endpoint."""
-    result = probe_api_models(api_key, base_url, timeout=timeout, api_mode=api_mode, request_headers=headers)
+    result = probe_api_models(
+        api_key, base_url, timeout=timeout, api_mode=api_mode, request_headers=headers,
+        use_negative_cache=use_negative_cache,
+    )
     return result.get("models")
 
 

@@ -228,6 +228,8 @@ providers:
 
 With discovery off, the model picker (`hermes model`, `/model`) shows the configured list instead of a live probe.
 
+**`model_catalog_mode: live`** — with discovery enabled, the CLI/TUI, dashboard, gateway and ACP pickers take their selectable models from a fresh endpoint `/models` response instead of merging in configured models or using a cached list. A failed or empty listing leaves that provider without selectable models. This does not change the saved default model or inference routing.
+
 **`openai_native_compaction`** — set this capability to `true` only for an OpenAI-compatible endpoint that you trust with conversation content. Native compaction sends its payload to that provider's configured `base_url`:
 
 ```yaml
