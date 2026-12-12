@@ -38,6 +38,12 @@ class EditProposal:
     paths: tuple[str, ...] = ()
 
 
+class EditApprovalUnavailable(RuntimeError):
+    """No human decision was delivered (no prompt route, delivery failed, timed out or withdrawn).
+
+    Never reported as an explicit denial: the user did not refuse anything."""
+
+
 EditApprovalRequester = Callable[[EditProposal], bool]
 
 _EDIT_APPROVAL_REQUESTER: ContextVar[EditApprovalRequester | None] = ContextVar("ACP_EDIT_APPROVAL_REQUESTER", default=None)
@@ -239,6 +245,8 @@ def maybe_require_edit_approval(tool_name: str, arguments: dict[str, Any], task_
         return None
     try:
         approved = bool(requester(proposal))
+    except EditApprovalUnavailable as exc:
+        return _denied(f"Edit approval unavailable: {exc}; file was not modified.")
     except Exception as exc:
         logger.warning("ACP edit approval requester failed: %s", exc)
         approved = False

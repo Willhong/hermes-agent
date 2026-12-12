@@ -35,20 +35,29 @@ def validate_editor(source, editor):
 
 
 def request_editor_edit(proposal):
+    """True only for a delivered ``once``; a delivered ``deny`` is False. No route, a failed
+    delivery, a timeout or a withdrawn prompt raise ``EditApprovalUnavailable``: nobody refused."""
+    from acp_adapter.edit_approval import EditApprovalUnavailable
     from approval import gate as approval
     from approval.context import get_current_session_key
     from approval.gateway_wait import _await_gateway_decision
     route = get_current_session_key()
     notify = approval._gateway_notify_cb(route)
     if notify is None:
-        return False
+        raise EditApprovalUnavailable("no approval prompt can be shown here (the turn that would show it has ended)")
     # Each diff is a one-use consent, never a command-pattern or session grant.
     data = {'command': f'Edit {proposal.path}', 'description': 'Approve proposed file change',
             'pattern_key': 'editor-' + uuid.uuid4().hex,
             'allow_session': False, 'allow_permanent': False, 'edit': asdict(proposal)}
     data['pattern_keys'] = [data['pattern_key']]
     decision = _await_gateway_decision(route, notify, data, surface='acp')
-    return decision.get('resolved') and decision.get('choice') == 'once'
+    if decision.get('notify_failed'):
+        raise EditApprovalUnavailable("the approval prompt could not be delivered")
+    if decision.get('cancelled'):
+        raise EditApprovalUnavailable(f"the approval prompt was withdrawn ({decision['cancelled']})")
+    if not decision.get('resolved'):
+        raise EditApprovalUnavailable("the approval prompt timed out with no answer")
+    return decision.get('choice') == 'once'
 
 
 def _policy_requester(policy):
