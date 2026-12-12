@@ -1463,6 +1463,13 @@ class SessionAuthority:
                 raise AuthorityRefusal("invalid_params")
             return live.controls.respond(ref.session_id, generation, prompt_id, response, kind=kind)
 
+        with live.event_stream.lock:
+            # A background child's prompt outlives the turn that dispatched it: it is answerable under
+            # the generation it was published with while its owner still holds it, running or not.
+            # Validity comes from the in-process transport only (gateway/session_child_approval.py);
+            # nothing on the wire can mark an ordinary prompt as a child's.
+            if kind == "approval" and isinstance(prompt_id, str) and live.controls.child_prompt_valid(prompt_id, generation):
+                return answer()
         return await self.with_running_generation_async(ref.session_id, generation, answer)
 
     async def _claim_next(self, ref, live):

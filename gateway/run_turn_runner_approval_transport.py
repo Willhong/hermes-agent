@@ -40,10 +40,18 @@ def approval_transport(turn):
             raise RuntimeError("Approval notification unavailable: no chat can show this prompt")
         presenter._render_approval_sync(data, background=True)
 
-    # Only a chat platform can show a prompt once the turn is gone. API/webhook runs answer through
-    # their own run, and a local viewer's prompts ride the turn's canonical stream: publishing no
-    # transport there makes a later child request fail closed instead of parking where nobody looks.
+    # Only a chat platform or an ACP editor can show a prompt once the turn is gone. API/webhook runs
+    # answer through their own run, and other local viewers' prompts ride the turn's canonical stream:
+    # publishing no transport there makes a later child request fail closed instead of parking where
+    # nobody looks.
     platform = getattr(getattr(ctx.source, "platform", None), "value", "")
     if str(platform or "") not in NON_MESSAGING_SESSION_SURFACES and not local_viewer_turn(turn):
         notify.background_notify = background_notify
+    else:
+        # An ACP editor session is the one local viewer that can answer a child's prompt once the
+        # turn is gone: its attached editor shows ``approval.request`` frames as permission cards.
+        from gateway.session_child_approval import acp_background_notify
+        acp_notify = acp_background_notify(turn)
+        if acp_notify is not None:
+            notify.background_notify = acp_notify
     return notify

@@ -21,7 +21,7 @@ class NotifyLease:
         self.active = True
 
     def _target_locked(self):
-        """The lease's own transport. A surface that published none (CLI, TUI, ACP) keeps main's
+        """The lease's own transport. A surface that published none (CLI, TUI) keeps main's
         behaviour: the session's notifier while one is registered, else nothing (fail closed).
 
         The lease transport is used even while the dispatching turn still runs: that turn's notifier
