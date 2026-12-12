@@ -11,7 +11,7 @@ async def test_hosted_service_prepares_the_owning_profile_off_loop(tmp_path, mon
     from gateway import session_hosted_transport
     from gateway.session_hosted_service import ensure_hosted_service
     from hermes_constants import get_hermes_home_override
-    from tools import terminal_scope
+    from terminal_backends import terminal_scope
 
     profile = tmp_path / "worker"
     profile.mkdir()

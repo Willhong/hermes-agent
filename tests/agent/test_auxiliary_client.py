@@ -834,7 +834,10 @@ class TestBuildCodexClient:
         fake_client = MagicMock()
 
         with (
-            patch("agent.auxiliary_client._peek_pool_entry", return_value=oauth_entry),
+            patch("agent.auxiliary_client.pool_for_aux_provider", return_value=MagicMock()),
+            patch("agent.auxiliary_client.main_pool_row", return_value=None),
+            patch("hermes_cli.runtime_provider.choose_pool_key",
+                  return_value=SimpleNamespace(entry=oauth_entry, api_key="stale-oauth-token")),
             patch(
                 "agent.auxiliary_client.resolve_provider_client",
                 return_value=(fake_client, "gpt-5.6-luna"),
@@ -864,7 +867,9 @@ class TestBuildCodexClient:
 
         with (
             patch("agent.auxiliary_client.pool_for_aux_provider", return_value=MagicMock()),
-            patch("agent.auxiliary_client._peek_pool_entry", return_value=api_key_entry),
+            patch("agent.auxiliary_client.main_pool_row", return_value=None),
+            patch("hermes_cli.runtime_provider.choose_pool_key",
+                  return_value=SimpleNamespace(entry=api_key_entry, api_key="rotated-api-key")),
             patch(
                 "agent.auxiliary_client.resolve_provider_client",
                 return_value=(fake_client, "test-model"),
